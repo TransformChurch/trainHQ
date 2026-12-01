@@ -81,6 +81,17 @@ function StepNumber({ number, active, complete }: { number: number; active: bool
   );
 }
 
+// Group search: every word typed must appear at the start of a word, so
+// "tm 2026" finds "TM Fall 2026: ..." but not "Fall 2026: BOTM", and
+// "men's groups" doesn't also match the "Women's Groups" type.
+function matchesGroupSearch(haystack: string, query: string): boolean {
+  const text = haystack.toLowerCase();
+  return query.trim().toLowerCase().split(/\s+/).filter(Boolean).every((word) => {
+    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(^|[^a-z0-9])${escaped}`).test(text);
+  });
+}
+
 export default function Reporting() {
   const { toast } = useToast();
   const { data: me } = useGetMe();
@@ -419,7 +430,7 @@ export default function Reporting() {
                 <Input
                   id="report-group-filter"
                   className="max-w-sm"
-                  placeholder="Search groups or group types…"
+                  placeholder="Search groups or types (e.g. tm 2026)…"
                   value={groupFilter}
                   onChange={(event) => setGroupFilter(event.target.value)}
                   disabled={groupsLoading || !!groupsError}
@@ -429,11 +440,52 @@ export default function Reporting() {
                   Show archived (past seasons)
                 </label>
               </div>
-              <div className="max-h-56 space-y-1 overflow-y-auto rounded-md border p-2">
+              {(() => {
+                // "Select all" acts on what the search and archived filter
+                // show, so: search "Transform Women", tick Show archived,
+                // Select all shown, then untick the few that don't belong.
+                const shown = groups.filter((group) => (showArchivedGroups || !group.archived)
+                  && matchesGroupSearch(`${group.name} ${group.groupType}`, groupFilter));
+                const shownIds = shown.map((group) => group.id);
+                const allShownSelected = shownIds.length > 0 && shownIds.every((id) => groupIds.includes(id));
+                return (
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={groupsLoading || !!groupsError || !shownIds.length || allShownSelected}
+                      onClick={() => { setGroupIds((current) => [...new Set([...current, ...shownIds])]); setPrepared(null); }}
+                    >
+                      Select all shown ({shownIds.length})
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={!shownIds.some((id) => groupIds.includes(id))}
+                      onClick={() => { setGroupIds((current) => current.filter((id) => !shownIds.includes(id))); setPrepared(null); }}
+                    >
+                      Deselect shown
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={!groupIds.length}
+                      onClick={() => { setGroupIds([]); setPrepared(null); }}
+                    >
+                      Clear all
+                    </Button>
+                    <span className="text-muted-foreground">{groupIds.length} selected</span>
+                  </div>
+                );
+              })()}
+              <div className="max-h-80 space-y-1 overflow-y-auto rounded-md border p-2">
                 {groups
                   .filter((group) => groupIds.includes(group.id) || (
                     (showArchivedGroups || !group.archived)
-                    && `${group.name} ${group.groupType}`.toLowerCase().includes(groupFilter.trim().toLowerCase())
+                    && matchesGroupSearch(`${group.name} ${group.groupType}`, groupFilter)
                   ))
                   .map((group) => (
                     <label key={group.id} className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 text-sm hover:bg-muted/50">
@@ -457,7 +509,7 @@ export default function Reporting() {
               <p className="text-xs text-muted-foreground">
                 Pick one group, or several to combine them (for example every group from one season). People marked present in
                 any of them count; meetings on the same date share a column. A group master uses its approved groups that
-                existed in the start–end dates (or all of them with no dates; at most 30).
+                existed in the start–end dates (or all of them with no dates). Up to 300 groups can be combined; large reports take a few minutes to pull.
               </p>
               {groupsLoading && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading Planning Center groups…</p>}
               {groupsError && (

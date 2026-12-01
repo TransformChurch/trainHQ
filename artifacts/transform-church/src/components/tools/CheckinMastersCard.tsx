@@ -203,7 +203,29 @@ export function CheckinMastersCard() {
       </div>
       {preview && (
         <div className="space-y-1">
-          <p className="text-sm font-medium">{preview.length} matching {noun(draft.kind, preview.length)} (current and archived). Checked ones are in the master.</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-sm font-medium">{preview.length} matching {noun(draft.kind, preview.length)} (current and archived). Checked ones are in the master.</p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7"
+              disabled={preview.every((event) => draftIds.has(event.id))}
+              onClick={() => setDraft({ ...draft, events: [...draft.events, ...preview.filter((event) => !draftIds.has(event.id)).map((event) => ({ id: event.id, name: event.name }))] })}
+            >
+              Select all
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7"
+              disabled={!preview.some((event) => draftIds.has(event.id))}
+              onClick={() => { const previewIds = new Set(preview.map((event) => event.id)); setDraft({ ...draft, events: draft.events.filter((event) => !previewIds.has(event.id)) }); }}
+            >
+              Deselect all
+            </Button>
+          </div>
           <div className="max-h-72 space-y-0.5 overflow-y-auto rounded border bg-background p-1">
             {preview.map((event) => {
               const elsewhere = event.inMaster && event.inMaster !== draft.name && !draftIds.has(event.id);

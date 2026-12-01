@@ -1221,7 +1221,10 @@ async function savePreparedRun(options: {
 
 // ── Planning Center Groups (season reports) ─────────────────────────────────
 const GROUPS_BASE = "https://api.planningcenteronline.com/groups/v2";
-export const MAX_REPORT_GROUPS = 30;
+// Raised from 30 (2026-12-01): a full year of one ministry's groups (every
+// Transform Women group, ~70) has to fit in one report. This is only a
+// guard against an accidental "every group in the church" pull now.
+export const MAX_REPORT_GROUPS = 300;
 const GROUP_MEMBERSHIP_BATCH_SIZE = 10;
 const GROUP_MEMBERSHIP_BATCH_DELAY_MS = 2_000;
 
@@ -1748,7 +1751,13 @@ async function prepareGroupsRun(
   const groupNames: string[] = [];
   const allMeetings: GroupMeeting[] = [];
   try {
-    for (const groupId of groupIds) {
+    for (const [groupIndex, groupId] of groupIds.entries()) {
+      if (progressId && groupIds.length > 1) {
+        setPreparationProgress(userId, progressId, {
+          stage: "loading", completedBatches: groupIndex, totalBatches: groupIds.length,
+          message: `Loading meetings for group ${groupIndex + 1} of ${groupIds.length}…`,
+        });
+      }
       const page = await planningCenterRequest(`${GROUPS_BASE}/groups/${encodeURIComponent(groupId)}`, accessToken);
       groupNames.push(firstValue(page.data?.attributes ?? {}, "name") || `Group ${groupId}`);
       allMeetings.push(...await loadGroupMeetings(groupId, requestedStartDate, accessToken));
@@ -1771,7 +1780,13 @@ async function prepareGroupsRun(
   const attendanceByMeeting = new Map<string, JsonApiResource[]>();
   const included: JsonApiResource[] = [];
   try {
-    for (const meeting of meetings) {
+    for (const [meetingIndex, meeting] of meetings.entries()) {
+      if (progressId && meetingIndex % 10 === 0) {
+        setPreparationProgress(userId, progressId, {
+          stage: "loading", completedBatches: meetingIndex, totalBatches: meetings.length,
+          message: `Loading attendance for meeting ${meetingIndex + 1} of ${meetings.length}…`,
+        });
+      }
       const collection = await fetchCollection(
         `${GROUPS_BASE}/events/${encodeURIComponent(meeting.id)}/attendances?include=person&per_page=100`,
         accessToken,
