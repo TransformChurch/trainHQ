@@ -455,14 +455,25 @@ def render(data: CleanedData, config: SeasonConfig, meta: dict | None = None,
     draw_ordinal_bar(ax, ticks, weekly_totals, color=CATEGORICAL[0], horizontal=False, value_fmt=weekly_total_label)
     ax.tick_params(axis="x", labelsize=6.8)
     top2 = top - 0.36
-    section_title(f1, 0.06, top2, "Attendance by Age", "Each night's attendees by age band")
+    age_page = f1
+    age_rect = (0.08, 0.07, 0.86, top2 - 0.12)
+    if top2 - 0.12 < 0.18:
+        # Long seasons (a full year of nights) fill page 1 with the schedule
+        # grid; the age chart then gets its own page instead of a negative-
+        # height axes (which crashed PDF generation, 2026-12-01).
+        figs.append(f1)
+        age_page = new_page(figsize)
+        draw_report_header(age_page, title, period_label, subtitle=header_sub, logo_path=logo)
+        top2 = 0.875
+        age_rect = (0.08, top2 - 0.48, 0.86, 0.42)
+    section_title(age_page, 0.06, top2, "Attendance by Age", "Each night's attendees by age band")
     band_colors = dict(zip([b[0] for b in config.bands], shade_ramp(CATEGORICAL[0], len(config.bands), light=0.72, dark=0.32)
                            if len(config.bands) > 1 else [CATEGORICAL[0]]))
     band_colors[OTHER_BAND] = UNKNOWN_COLOR
-    ax = f1.add_axes((0.08, 0.07, 0.86, top2 - 0.12))
+    ax = age_page.add_axes(age_rect)
     draw_grouped_weekly(ax, ticks, {b: [int(df.loc[df["_band"] == b, w].sum()) for w in week_cols] for b in bands},
                         band_colors)
-    figs.append(f1)
+    figs.append(age_page)
 
     # ---- Page 2: Demographic Breakdown ----
     f2 = new_page(figsize)
@@ -521,10 +532,17 @@ def render(data: CleanedData, config: SeasonConfig, meta: dict | None = None,
     ft_bucket_counts = [int((ft["_bucket"] == l).sum()) for l in bucket_lbls] if len(ft) else [0] * len(bucket_lbls)
     lab, val, col = nonzero_slices(bucket_lbls, ft_bucket_counts, grade_colors(len(bucket_lbls), False, CATEGORICAL[2]))
     draw_pie(ax, lab, val, colors=col, legend_fontsize=7, legend_below=True)
-    section_title(f3, 0.06, 0.40, "First-Timers by Night", "Each night's first-time attendees by gender/age (their attendance every night after, too)")
+    section_title(f3, 0.06, 0.40, "New First-Timers by Night",
+                  "First-time attendees counted once, on the first night they came, by gender/age")
     ax = f3.add_axes((0.08, 0.07, 0.86, 0.27))
     if ft_groups:
-        draw_stacked_weekly(ax, ticks, ft_groups, week_cols, ft)
+        # Count each first-timer only on her first night (2026-12-01): counting
+        # every night she attended read as "this many new people every night".
+        ft_first = ft.copy()
+        present = ft_first[week_cols].fillna(0).astype(bool)
+        first_only = present & present.cumsum(axis=1).eq(1)
+        ft_first[week_cols] = first_only.astype(int)
+        draw_stacked_weekly(ax, ticks, ft_groups, week_cols, ft_first)
     else:
         ax.axis("off")
         ax.text(0.5, 0.5, "No first-time attendees this season.", ha="center", va="center", color=INK_MUTED)
