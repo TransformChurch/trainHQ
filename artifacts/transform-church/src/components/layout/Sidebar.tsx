@@ -27,6 +27,12 @@ export function Sidebar() {
   const isManager = user?.role === "manager";
   const isManagerOrAdmin = isAdmin || isManager;
   const toolAccess = useToolAccess();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Close the phone menu whenever the page changes.
+  useEffect(() => {
+    setMobileMenuOpen(false);
+  }, [location]);
   const [facilitiesAllowed, setFacilitiesAllowed] = useState(false);
   const [wikiAllowed, setWikiAllowed] = useState(false);
   const [tcWikiAllowed, setTcWikiAllowed] = useState(false);
@@ -107,13 +113,16 @@ export function Sidebar() {
     window.location.assign(basePath || "/");
   };
 
-  const NavContent = () => (
-    <div className="flex flex-col h-full h-full py-4 bg-sidebar border-r border-sidebar-border w-64 text-sidebar-foreground">
-      <div className="px-6 mb-8">
+  // A plain render function (not a nested component) so React doesn't remount
+  // the whole menu, and reset its scroll position, on every re-render.
+  const renderNav = (inSheet: boolean) => (
+    <div className="flex flex-col h-full py-4 bg-sidebar border-r border-sidebar-border w-64 text-sidebar-foreground">
+      {/* In the phone menu, leave room on the right for the sheet's close button */}
+      <div className={`${inSheet ? "pl-6 pr-14" : "px-6"} mb-8`}>
         <img src={wordmark} alt="Transform Church" className="w-full h-auto" />
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-4 space-y-1">
+      <nav className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 space-y-1">
         {[
           { label: "Learning", items: learningItems },
           { label: "Tools", items: toolsItems },
@@ -133,6 +142,7 @@ export function Sidebar() {
                   key={item.href}
                   href={item.href}
                   data-testid={`${section.label === "Admin" ? "nav-admin-" : "nav-"}${item.label.toLowerCase().replace(/\s+/g, "-")}`}
+                  onClick={inSheet ? () => setMobileMenuOpen(false) : undefined}
                 >
                   <div
                     className={`flex items-center gap-3 px-3 py-2 rounded-md transition-colors cursor-pointer ${
@@ -181,21 +191,20 @@ export function Sidebar() {
   return (
     <>
       <div className="hidden md:block h-screen sticky top-0">
-        <NavContent />
+        {renderNav(false)}
       </div>
       <div className="md:hidden fixed top-0 left-0 right-0 h-16 bg-background border-b border-border z-50 flex items-center px-4 justify-between">
-        <div className="flex items-center gap-2 text-primary font-bold">
-          <BookOpen className="w-5 h-5" />
-          Transform
-        </div>
-        <Sheet>
+        <Link href="/dashboard" aria-label="Transform Church home">
+          <img src={wordmark} alt="Transform Church" className="h-4 w-auto" />
+        </Link>
+        <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
           <SheetTrigger asChild>
-            <Button variant="ghost" size="icon">
-              <Menu className="w-5 h-5" />
+            <Button variant="ghost" size="icon" aria-label="Open menu" className="h-11 w-11">
+              <Menu className="w-6 h-6" />
             </Button>
           </SheetTrigger>
-          <SheetContent side="left" className="p-0 w-64">
-            <NavContent />
+          <SheetContent side="left" className="p-0 w-64 h-[100dvh]">
+            {renderNav(true)}
           </SheetContent>
         </Sheet>
       </div>

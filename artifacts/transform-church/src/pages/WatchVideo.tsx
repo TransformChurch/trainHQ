@@ -82,12 +82,13 @@ export default function WatchVideo() {
             src={video.url}
             className="w-full h-full border-0"
             allowFullScreen
-            allow="autoplay"
+            allow="autoplay; fullscreen; picture-in-picture"
           />
-          {/* Blocks the Google Drive pop-out button in the top-right corner of the player */}
+          {/* Blocks the Google Drive pop-out button in the top-right corner of the player.
+              Kept small on phones so it doesn't swallow taps meant for the player itself. */}
           <div
-            className="absolute top-0 right-0 z-10"
-            style={{ width: "120px", height: "92px", cursor: "default" }}
+            className="absolute top-0 right-0 z-10 h-12 w-12 sm:h-[92px] sm:w-[120px]"
+            style={{ cursor: "default" }}
             title=""
           />
         </div>
@@ -112,24 +113,25 @@ export default function WatchVideo() {
       <div className="space-y-4">
         <h1 className="text-2xl md:text-3xl font-bold font-serif text-foreground">{video.title}</h1>
         
-        <div className="aspect-video bg-black rounded-xl overflow-hidden shadow-lg border border-border">
+        {/* Full-bleed on phones so the video gets the whole screen width */}
+        <div className="-mx-4 sm:mx-0 aspect-video bg-black sm:rounded-xl overflow-hidden shadow-lg sm:border border-border">
           {renderPlayer()}
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-muted/30 rounded-xl border border-border">
-          <div className="flex items-center gap-4">
-            <Button onClick={handleMarkComplete} variant="outline" className="text-primary hover:text-primary">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 p-3 sm:p-4 bg-muted/30 rounded-xl border border-border">
+          <div className="flex items-center gap-3 sm:gap-4">
+            <Button onClick={handleMarkComplete} variant="outline" className="flex-1 sm:flex-none h-11 sm:h-10 text-primary hover:text-primary">
               Mark as Completed
             </Button>
             {video.durationSeconds && (
-              <div className="flex items-center gap-1 text-sm text-muted-foreground">
-                <Clock className="w-4 h-4" /> 
+              <div className="flex shrink-0 items-center gap-1 text-sm text-muted-foreground">
+                <Clock className="w-4 h-4" />
                 {Math.floor(video.durationSeconds / 60)}:{String(video.durationSeconds % 60).padStart(2, '0')}
               </div>
             )}
           </div>
-          
-          <Button onClick={handleToggleQueue} variant="ghost" size="sm" className={inQueue ? "text-primary" : "text-muted-foreground"}>
+
+          <Button onClick={handleToggleQueue} variant="ghost" size="sm" className={`h-11 sm:h-9 ${inQueue ? "text-primary" : "text-muted-foreground"}`}>
             {inQueue ? (
               <><BookmarkMinus className="w-4 h-4 mr-2" /> Remove from Queue</>
             ) : (
