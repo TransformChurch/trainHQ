@@ -5,6 +5,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/toolApi";
 import { DatabaseAdminCards, ReportingAdminCards } from "@/components/tools/ReportingAdminCards";
 import { EngagementSettingsCard } from "@/components/tools/EngagementSettingsCard";
+import { GrowthTrackSettingsCard } from "@/components/tools/GrowthTrackSettingsCard";
 import { ToolAccessCard, type AccessUser, type ToolAccessConfig } from "@/components/tools/ToolAccessCard";
 import { WikiDriveSyncCard } from "@/components/tools/WikiDriveSyncCard";
 import type { ToolKey } from "@/lib/toolAccess";
@@ -17,7 +18,7 @@ type AccessData = { tools: Record<ToolKey, ToolAccessConfig>; users: AccessUser[
 // dashboard), Database (people sync, attendance history, copied check-ins),
 // Messaging, Wiki. The tab is kept in the URL hash, e.g. /admin/tools#engagement,
 // so other pages can link straight to one.
-const TABS = ["reporting", "engagement", "database", "messaging", "wiki"] as const;
+const TABS = ["reporting", "engagement", "growth", "database", "messaging", "wiki"] as const;
 type TabKey = typeof TABS[number];
 const tabFromHash = (): TabKey => {
   const hash = window.location.hash.replace(/^#/, "") as TabKey;
@@ -87,6 +88,7 @@ export default function ToolManagement() {
         <TabsList className="h-auto flex-wrap">
           <TabsTrigger value="reporting">Reporting</TabsTrigger>
           <TabsTrigger value="engagement">Engagement</TabsTrigger>
+          <TabsTrigger value="growth">Growth Track</TabsTrigger>
           <TabsTrigger value="database">Database</TabsTrigger>
           <TabsTrigger value="messaging">Messaging</TabsTrigger>
           <TabsTrigger value="wiki">Wiki</TabsTrigger>
@@ -100,6 +102,10 @@ export default function ToolManagement() {
         <TabsContent value="engagement" className="mt-6 space-y-6">
           {accessCard("engagement", "Engagement")}
           <EngagementSettingsCard />
+        </TabsContent>
+
+        <TabsContent value="growth" className="mt-6 space-y-6">
+          <GrowthTrackSettingsCard />
         </TabsContent>
 
         <TabsContent value="database" className="mt-6 space-y-6">

@@ -5,6 +5,7 @@ import { BookOpen, Calendar, CheckCircle2, Clock, PlayCircle, Sparkles, Trophy, 
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { GrowthTrackStatus } from "@/components/dashboard/GrowthTrackStatus";
 
 export default function Dashboard() {
   const { data: summary, isLoading, error } = useGetDashboardSummary();
@@ -53,6 +54,8 @@ export default function Dashboard() {
         <h1 className="text-3xl font-bold font-serif text-foreground">Welcome Back</h1>
         <p className="text-muted-foreground mt-2">Here's where you left off on your leadership journey.</p>
       </div>
+
+      <GrowthTrackStatus />
 
       {/* Incomplete profile banner */}
       {isProfileIncomplete && (

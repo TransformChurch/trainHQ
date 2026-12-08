@@ -27,6 +27,7 @@ import peopleSyncRouter from "./peopleSync";
 import scheduledReportsRouter from "./scheduledReports";
 import engagementRouter from "./engagement";
 import checkinMastersRouter from "./checkinMasters";
+import growthPathRouter from "./growthPath";
 
 const router: IRouter = Router();
 
@@ -59,5 +60,6 @@ router.use("/people-sync", peopleSyncRouter);
 router.use("/scheduled-reports", scheduledReportsRouter);
 router.use("/engagement", engagementRouter);
 router.use("/checkin-masters", checkinMastersRouter);
+router.use("/growth-path", growthPathRouter);
 
 export default router;
