@@ -256,35 +256,59 @@
   }
 }
 
-/* ── Always-visible scrollbars in dropdowns, menus and pick lists ──────────
-   Radix Select hides its viewport scrollbar and macOS hides overlay
-   scrollbars until you scroll, so long lists looked un-scrollable. */
+/* ── Always-visible scrollbars in dropdowns, menus, dialogs and lists ──────
+   Site-wide rule: anything that scrolls shows a scrollbar. Radix Select hides
+   its viewport scrollbar, and macOS hides overlay scrollbars until you scroll,
+   so long lists used to look like they couldn't scroll. Add `scrollbar-native`
+   to opt a container out (used for the main page and sidebar). */
 [data-radix-select-viewport],
 [data-radix-menu-content],
 [cmdk-list],
-.scrollbar-visible {
+.scrollbar-visible,
+.overflow-y-auto:not(.scrollbar-native),
+.overflow-y-scroll:not(.scrollbar-native),
+.overflow-auto:not(.scrollbar-native) {
   scrollbar-width: auto !important;
   -ms-overflow-style: auto !important;
 }
 [data-radix-select-viewport]::-webkit-scrollbar,
 [data-radix-menu-content]::-webkit-scrollbar,
 [cmdk-list]::-webkit-scrollbar,
-.scrollbar-visible::-webkit-scrollbar {
+.scrollbar-visible::-webkit-scrollbar,
+.overflow-y-auto:not(.scrollbar-native)::-webkit-scrollbar,
+.overflow-y-scroll:not(.scrollbar-native)::-webkit-scrollbar,
+.overflow-auto:not(.scrollbar-native)::-webkit-scrollbar {
   display: block !important;
   width: 8px;
+  height: 8px;
 }
 [data-radix-select-viewport]::-webkit-scrollbar-track,
 [data-radix-menu-content]::-webkit-scrollbar-track,
 [cmdk-list]::-webkit-scrollbar-track,
-.scrollbar-visible::-webkit-scrollbar-track {
+.scrollbar-visible::-webkit-scrollbar-track,
+.overflow-y-auto:not(.scrollbar-native)::-webkit-scrollbar-track,
+.overflow-y-scroll:not(.scrollbar-native)::-webkit-scrollbar-track,
+.overflow-auto:not(.scrollbar-native)::-webkit-scrollbar-track {
   background: transparent;
 }
 [data-radix-select-viewport]::-webkit-scrollbar-thumb,
 [data-radix-menu-content]::-webkit-scrollbar-thumb,
 [cmdk-list]::-webkit-scrollbar-thumb,
-.scrollbar-visible::-webkit-scrollbar-thumb {
+.scrollbar-visible::-webkit-scrollbar-thumb,
+.overflow-y-auto:not(.scrollbar-native)::-webkit-scrollbar-thumb,
+.overflow-y-scroll:not(.scrollbar-native)::-webkit-scrollbar-thumb,
+.overflow-auto:not(.scrollbar-native)::-webkit-scrollbar-thumb {
   background-color: hsl(var(--muted-foreground) / 0.45);
   border-radius: 9999px;
   border: 2px solid transparent;
   background-clip: content-box;
+}
+[data-radix-select-viewport]::-webkit-scrollbar-thumb:hover,
+[data-radix-menu-content]::-webkit-scrollbar-thumb:hover,
+[cmdk-list]::-webkit-scrollbar-thumb:hover,
+.scrollbar-visible::-webkit-scrollbar-thumb:hover,
+.overflow-y-auto:not(.scrollbar-native)::-webkit-scrollbar-thumb:hover,
+.overflow-y-scroll:not(.scrollbar-native)::-webkit-scrollbar-thumb:hover,
+.overflow-auto:not(.scrollbar-native)::-webkit-scrollbar-thumb:hover {
+  background-color: hsl(var(--muted-foreground) / 0.7);
 }

@@ -713,7 +713,7 @@ function GroupsTab() {
                   <p className="text-sm">No pending join requests.</p>
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
                   {joinRequests.map(jr => (
                     <div key={jr.id} className="flex items-center justify-between bg-muted/30 rounded px-3 py-2.5">
                       <div>

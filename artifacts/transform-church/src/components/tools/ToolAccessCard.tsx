@@ -51,7 +51,7 @@ export function ToolAccessCard({
     return users
       .filter((user) => user.role !== "admin" && !userIds.includes(user.id))
       .filter((user) => `${displayName(user)} ${user.email}`.toLowerCase().includes(query))
-      .slice(0, 8);
+      .slice(0, 50);
   }, [search, users, userIds]);
 
   const toggleRole = (role: "manager" | "student", checked: boolean) =>
@@ -114,7 +114,7 @@ export function ToolAccessCard({
               autoComplete="off"
             />
             {matches.length > 0 && (
-              <ul className="absolute z-10 mt-1 w-full overflow-hidden rounded-md border bg-popover text-sm shadow-md">
+              <ul className="absolute z-10 mt-1 max-h-60 w-full overflow-y-auto rounded-md border bg-popover text-sm shadow-md">
                 {matches.map((user) => (
                   <li key={user.id}>
                     <button

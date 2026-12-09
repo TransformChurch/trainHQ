@@ -10,7 +10,7 @@ export type PickerUser = {
   role?: string | null;
 };
 
-const MAX_RESULTS = 50;
+const MAX_RESULTS = 1000;
 
 function fullName(user: PickerUser) {
   return `${user.firstName ?? ""} ${user.lastName ?? ""}`.trim() || user.email || "Unnamed";
