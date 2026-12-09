@@ -1273,12 +1273,13 @@ function AssignmentManager() {
   const { data: tracks } = useListTracks();
   const [open, setOpen] = useState(false);
   const [assignTo, setAssignTo] = useState<"user" | "group">("user");
-  const [assignUnit, setAssignUnit] = useState<"module" | "track">("module");
+  const [assignUnit, setAssignUnit] = useState<"module" | "track">("track");
   const [selectedUser, setSelectedUser] = useState("");
   const [selectedGroups, setSelectedGroups] = useState<Set<string>>(new Set());
   const [selectedModules, setSelectedModules] = useState<Set<string>>(new Set());
   const [selectedTrack, setSelectedTrack] = useState("");
-  const [selectedTrackModuleIds, setSelectedTrackModuleIds] = useState<Set<number>>(new Set());
+  const [subscribers, setSubscribers] = useState<Array<{ userId: string; firstName: string; lastName: string; email: string | null }>>([]);
+  const [loadingSubscribers, setLoadingSubscribers] = useState(false);
   const [dueDate, setDueDate] = useState("");
   const [notifyEmail, setNotifyEmail] = useState(false);
   const [resetProgress, setResetProgress] = useState(false);
@@ -1297,6 +1298,31 @@ function AssignmentManager() {
 
   const trackModules = (modules as any[] | undefined)?.filter(module => String(module.trackId) === selectedTrack) ?? [];
 
+  const loadSubscribers = (trackId: string) => {
+    if (!trackId) { setSubscribers([]); return; }
+    setLoadingSubscribers(true);
+    apiFetch(`/api/admin/tracks/${trackId}/subscribers`)
+      .then(r => r?.json())
+      .then(data => setSubscribers(data ?? []))
+      .catch(() => setSubscribers([]))
+      .finally(() => setLoadingSubscribers(false));
+  };
+
+  useEffect(() => {
+    if (open && assignUnit === "track") loadSubscribers(selectedTrack);
+  }, [open, assignUnit, selectedTrack]);
+
+  const unsubscribe = async (userId: string, name: string) => {
+    if (!confirm(`Unsubscribe ${name} from this track? They keep the modules they already have, but won't get new ones.`)) return;
+    try {
+      await apiFetch(`/api/admin/tracks/${selectedTrack}/subscribers/${encodeURIComponent(userId)}`, { method: "DELETE" });
+      setSubscribers(list => list.filter(sub => sub.userId !== userId));
+      toast({ title: `${name} unsubscribed` });
+    } catch {
+      toast({ title: "Couldn't unsubscribe", variant: "destructive" });
+    }
+  };
+
   const moduleOptions: CheckOption[] = ((modules as any[] | undefined) ?? []).map((module: any) => ({
     id: String(module.id),
     label: module.title,
@@ -1311,29 +1337,14 @@ function AssignmentManager() {
     hint: `${g.memberCount} member${g.memberCount !== 1 ? "s" : ""}`,
   }));
 
-  const handleSelectTrack = (trackId: string) => {
-    setSelectedTrack(trackId);
-    const ids = ((modules as any[] | undefined) ?? [])
-      .filter(module => String(module.trackId) === trackId)
-      .map(module => module.id as number);
-    setSelectedTrackModuleIds(new Set(ids));
-  };
-
-  const toggleTrackModule = (moduleId: number) => {
-    setSelectedTrackModuleIds(previous => {
-      const next = new Set(previous);
-      if (next.has(moduleId)) next.delete(moduleId);
-      else next.add(moduleId);
-      return next;
-    });
-  };
+  const handleSelectTrack = (trackId: string) => setSelectedTrack(trackId);
 
   const resetForm = () => {
     setSelectedUser("");
     setSelectedGroups(new Set());
     setSelectedModules(new Set());
     setSelectedTrack("");
-    setSelectedTrackModuleIds(new Set());
+    setSubscribers([]);
     setDueDate("");
     setNotifyEmail(false);
     setResetProgress(false);
@@ -1358,8 +1369,8 @@ function AssignmentManager() {
       toast({ title: "Please select at least one module", variant: "destructive" });
       return;
     }
-    if (assignUnit === "track" && (!selectedTrack || selectedTrackModuleIds.size === 0)) {
-      toast({ title: "Please select a track and at least one module", variant: "destructive" });
+    if (assignUnit === "track" && !selectedTrack) {
+      toast({ title: "Please select a track", variant: "destructive" });
       return;
     }
 
@@ -1386,7 +1397,7 @@ function AssignmentManager() {
       for (const target of targets) {
         jobs.push({
           path: `/api/admin/tracks/${selectedTrack}/assign`,
-          body: { ...common, ...target.body, moduleIds: [...selectedTrackModuleIds] },
+          body: { ...common, ...target.body },
           what: target.label,
         });
       }
@@ -1424,16 +1435,18 @@ function AssignmentManager() {
       ? (selectedModules.size === 1
           ? `"${moduleOptions.find(m => selectedModules.has(m.id))?.label ?? "Module"}"`
           : plural(selectedModules.size, "module"))
-      : `"${tracks?.find((track: any) => String(track.id) === selectedTrack)?.name ?? "Track"}" (${plural(selectedTrackModuleIds.size, "module")})`;
+      : `"${tracks?.find((track: any) => String(track.id) === selectedTrack)?.name ?? "Track"}"`;
 
     if (okCount === 0) {
-      toast({ title: `Failed to assign ${assignUnit === "module" ? "modules" : "track"}`, description: failedJobs.slice(0, 3).join("; "), variant: "destructive" });
+      toast({ title: assignUnit === "module" ? "Failed to assign modules" : "Failed to subscribe to track", description: failedJobs.slice(0, 3).join("; "), variant: "destructive" });
     } else {
       const pcoLine = assignUnit === "module"
         ? `${plural(synced, "Planning Center profile")} updated`
         : `${plural(synced, "track profile")} + ${plural(moduleSynced, "module profile")} updated in Planning Center`;
       toast({
-        title: `${unitLabel} assigned to ${targetLabel}${extras ? ` — ${extras}` : ""}`,
+        title: assignUnit === "module"
+          ? `${unitLabel} assigned to ${targetLabel}${extras ? ` — ${extras}` : ""}`
+          : `${targetLabel === "user" ? "Student" : targetLabel[0].toUpperCase() + targetLabel.slice(1)} subscribed to ${unitLabel}${extras ? ` — ${extras}` : ""}`,
         description: [
           pcoLine,
           skipped > 0 ? `${skipped} skipped because Church Center is not connected` : "",
@@ -1464,22 +1477,22 @@ function AssignmentManager() {
           <Button variant="outline"><Users className="w-4 h-4 mr-2" /> Assign Module / Track</Button>
         </DialogTrigger>
         <DialogContent className="max-w-md max-h-[90dvh] overflow-y-auto scrollbar-visible">
-          <DialogHeader><DialogTitle>Assign Training {assignUnit === "track" ? "Track" : "Modules"}</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>{assignUnit === "track" ? "Subscribe to a Training Track" : "Assign Training Modules"}</DialogTitle></DialogHeader>
           <form onSubmit={handleAssign} className="space-y-4">
             <div className="flex rounded-lg border border-input overflow-hidden">
-              <button
-                type="button"
-                className={`flex-1 py-2 text-sm font-medium transition-colors ${assignUnit === "module" ? "bg-primary text-primary-foreground" : "bg-background text-muted-foreground hover:bg-muted"}`}
-                onClick={() => setAssignUnit("module")}
-              >
-                Modules
-              </button>
               <button
                 type="button"
                 className={`flex-1 py-2 text-sm font-medium transition-colors ${assignUnit === "track" ? "bg-primary text-primary-foreground" : "bg-background text-muted-foreground hover:bg-muted"}`}
                 onClick={() => setAssignUnit("track")}
               >
-                Track
+                Subscribe to Track
+              </button>
+              <button
+                type="button"
+                className={`flex-1 py-2 text-sm font-medium transition-colors ${assignUnit === "module" ? "bg-primary text-primary-foreground" : "bg-background text-muted-foreground hover:bg-muted"}`}
+                onClick={() => setAssignUnit("module")}
+              >
+                Assign Modules
               </button>
             </div>
 
@@ -1545,20 +1558,48 @@ function AssignmentManager() {
                   </Select>
                 </FormField>
                 {selectedTrack && (
-                  <FormField label="Modules to assign">
+                  <div className="rounded-md border border-input bg-muted/30 p-3 space-y-2">
+                    <p className="text-xs text-muted-foreground">
+                      Subscribers get every module in this track now, and new modules automatically as they're added.
+                    </p>
                     {trackModules.length === 0 ? (
-                      <p className="text-sm text-muted-foreground">This track has no modules yet.</p>
+                      <p className="text-sm text-muted-foreground">No modules in this track yet.</p>
                     ) : (
-                      <div className="space-y-2 max-h-48 overflow-y-auto scrollbar-visible scroll-hint border border-input rounded-md p-3">
+                      <ul className="max-h-40 overflow-y-auto scrollbar-visible scroll-hint text-sm space-y-1">
                         {trackModules.map((module: any) => (
-                          <label key={module.id} className="flex items-center gap-2 text-sm cursor-pointer">
-                            <Checkbox
-                              checked={selectedTrackModuleIds.has(module.id)}
-                              onCheckedChange={() => toggleTrackModule(module.id)}
-                            />
-                            <span className="flex items-center gap-1.5">{module.title}</span>
-                          </label>
+                          <li key={module.id} className="flex items-center gap-1.5">
+                            {module.isPublic ? <Globe className="w-3 h-3 text-primary shrink-0" /> : <Lock className="w-3 h-3 text-muted-foreground shrink-0" />}
+                            <span className="truncate">{module.title}</span>
+                          </li>
                         ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+                {selectedTrack && (
+                  <FormField label={`Current subscribers${subscribers.length ? ` (${subscribers.length})` : ""}`}>
+                    {loadingSubscribers ? (
+                      <p className="text-sm text-muted-foreground">Loading...</p>
+                    ) : subscribers.length === 0 ? (
+                      <p className="text-sm text-muted-foreground">No one is subscribed yet.</p>
+                    ) : (
+                      <div className="max-h-40 overflow-y-auto scrollbar-visible scroll-hint rounded-md border border-input divide-y divide-border">
+                        {subscribers.map(sub => {
+                          const name = `${sub.firstName ?? ""} ${sub.lastName ?? ""}`.trim() || sub.email || "Unnamed";
+                          return (
+                            <div key={sub.userId} className="flex items-center justify-between gap-2 px-3 py-2 sm:py-1.5 text-sm">
+                              <span className="min-w-0 truncate">{name}</span>
+                              <button
+                                type="button"
+                                className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-destructive"
+                                onClick={() => unsubscribe(sub.userId, name)}
+                                title="Unsubscribe"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </FormField>
@@ -1610,7 +1651,7 @@ function AssignmentManager() {
               {submitting
                 ? `Assigning${progress ? ` ${progress.done}/${progress.total}` : ""}...`
                 : assignUnit === "track"
-                  ? (assignTo === "group" && selectedGroups.size > 1 ? `Assign Track to ${selectedGroups.size} Groups` : "Assign Track")
+                  ? (assignTo === "group" && selectedGroups.size > 1 ? `Subscribe ${selectedGroups.size} Groups` : "Subscribe")
                   : jobCount > 1 ? `Assign (${jobCount} assignments)` : "Assign Module"}
             </Button>
           </form>

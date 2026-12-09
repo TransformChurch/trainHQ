@@ -10,6 +10,7 @@ import { checkTrackCompletion } from "../lib/trackProgression";
 import { canEditContent } from "../lib/canEditContent";
 import { PlanningCenterError, updatePlanningCenterModuleCompletion } from "../lib/planningCenter";
 import { resolveLinkedDocument } from "../lib/linkedDocument";
+import { assignModuleToTrackSubscribers } from "../lib/trackSubscriptions";
 
 const router = Router();
 
@@ -90,6 +91,13 @@ router.post("/", requireManagerOrAdmin, async (req, res) => {
       entityName: m.title,
       trackId: m.trackId,
     }).catch(() => {});
+    if (m.trackId != null) {
+      try {
+        await assignModuleToTrackSubscribers(m.id, m.trackId, actor.id);
+      } catch (err) {
+        req.log.error({ err, moduleId: m.id }, "Auto-assigning new module to track subscribers failed");
+      }
+    }
     res.status(201).json({ ...m, createdAt: m.createdAt.toISOString() });
   } catch {
     res.status(500).json({ error: "Internal server error" });
@@ -347,6 +355,13 @@ router.patch("/:moduleId", requireManagerOrAdmin, async (req, res) => {
       entityName: m.title,
       trackId: m.trackId,
     }).catch(() => {});
+    if (m.trackId != null && m.trackId !== existing[0].trackId) {
+      try {
+        await assignModuleToTrackSubscribers(m.id, m.trackId, actor.id);
+      } catch (err) {
+        req.log.error({ err, moduleId: m.id }, "Auto-assigning moved module to track subscribers failed");
+      }
+    }
     res.json({ ...m, createdAt: m.createdAt.toISOString() });
   } catch {
     res.status(500).json({ error: "Internal server error" });

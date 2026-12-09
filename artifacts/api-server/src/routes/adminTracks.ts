@@ -113,17 +113,19 @@ router.post("/:trackId/assign", requireManagerOrAdmin, async (req, res) => {
       res.status(404).json({ error: "Track not found" });
       return;
     }
+    // Subscribing to a track: with no moduleIds, every module currently in the
+    // track is assigned (an empty track is fine -- subscribers will get
+    // modules as they're added; see lib/trackSubscriptions.ts). Passing
+    // moduleIds still limits the initial assignment to those modules.
     const requestedModuleIds = Array.isArray(body.moduleIds) ? body.moduleIds : [];
-    if (requestedModuleIds.length === 0) {
-      res.status(400).json({ error: "Select at least one module to assign" });
-      return;
-    }
     const trackModules = await db
       .select()
       .from(modulesTable)
-      .where(and(eq(modulesTable.trackId, trackId), inArray(modulesTable.id, requestedModuleIds)))
+      .where(requestedModuleIds.length > 0
+        ? and(eq(modulesTable.trackId, trackId), inArray(modulesTable.id, requestedModuleIds))
+        : eq(modulesTable.trackId, trackId))
       .orderBy(modulesTable.order);
-    if (trackModules.length === 0) {
+    if (requestedModuleIds.length > 0 && trackModules.length === 0) {
       res.status(400).json({ error: "None of the selected modules belong to this track" });
       return;
     }
@@ -157,7 +159,7 @@ router.post("/:trackId/assign", requireManagerOrAdmin, async (req, res) => {
     // duplicate rows for the same pair, keep the lowest-id row -- the
     // closest reasonable match to the original per-pair `.limit(1)` query's
     // likely behavior on an un-ordered scan of a small table.
-    const existingAssignmentRows = await db.select().from(assignmentsTable)
+    const existingAssignmentRows = moduleIds.length === 0 ? [] : await db.select().from(assignmentsTable)
       .where(and(inArray(assignmentsTable.userId, userIds), inArray(assignmentsTable.moduleId, moduleIds)))
       .orderBy(assignmentsTable.id);
     const existingAssignmentByKey = new Map<string, typeof existingAssignmentRows[number]>();
@@ -167,7 +169,7 @@ router.post("/:trackId/assign", requireManagerOrAdmin, async (req, res) => {
     }
 
     const moduleVideoIdsByModule = new Map<number, number[]>();
-    if (resetProgress) {
+    if (resetProgress && moduleIds.length > 0) {
       const videoRows = await db.select({ id: videosTable.id, moduleId: videosTable.moduleId })
         .from(videosTable)
         .where(inArray(videosTable.moduleId, moduleIds));
@@ -276,4 +278,42 @@ router.post("/:trackId/assign", requireManagerOrAdmin, async (req, res) => {
   }
 });
 
-export default router;
+// GET /admin/tracks/:trackId/subscribers — people subscribed to this track
+router.get("/:trackId/subscribers", requireManagerOrAdmin, async (req, res) => {
+  try {
+    const trackId = parseInt(req.params.trackId as string);
+    const rows = await db
+      .select({
+        userId: trackAssignmentsTable.userId,
+        subscribedAt: trackAssignmentsTable.assignedAt,
+        firstName: usersTable.firstName,
+        lastName: usersTable.lastName,
+        email: usersTable.email,
+      })
+      .from(trackAssignmentsTable)
+      .innerJoin(usersTable, eq(usersTable.id, trackAssignmentsTable.userId))
+      .where(eq(trackAssignmentsTable.trackId, trackId))
+      .orderBy(usersTable.firstName, usersTable.lastName);
+    res.json(rows.map((row) => ({ ...row, subscribedAt: row.subscribedAt.toISOString() })));
+  } catch (err) {
+    req.log.error({ err }, "Listing track subscribers failed");
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// DELETE /admin/tracks/:trackId/subscribers/:userId — stop auto-assigning new
+// modules in this track to this person. Modules they already have are kept.
+router.delete("/:trackId/subscribers/:userId", requireManagerOrAdmin, async (req, res) => {
+  try {
+    const trackId = parseInt(req.params.trackId as string);
+    const userId = req.params.userId as string;
+    await db.delete(trackAssignmentsTable)
+      .where(and(eq(trackAssignmentsTable.trackId, trackId), eq(trackAssignmentsTable.userId, userId)));
+    res.status(204).send();
+  } catch (err) {
+    req.log.error({ err }, "Removing track subscriber failed");
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+export default router;
