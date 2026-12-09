@@ -255,3 +255,36 @@
     inset: -1px;
   }
 }
+
+/* ── Always-visible scrollbars in dropdowns, menus and pick lists ──────────
+   Radix Select hides its viewport scrollbar and macOS hides overlay
+   scrollbars until you scroll, so long lists looked un-scrollable. */
+[data-radix-select-viewport],
+[data-radix-menu-content],
+[cmdk-list],
+.scrollbar-visible {
+  scrollbar-width: auto !important;
+  -ms-overflow-style: auto !important;
+}
+[data-radix-select-viewport]::-webkit-scrollbar,
+[data-radix-menu-content]::-webkit-scrollbar,
+[cmdk-list]::-webkit-scrollbar,
+.scrollbar-visible::-webkit-scrollbar {
+  display: block !important;
+  width: 8px;
+}
+[data-radix-select-viewport]::-webkit-scrollbar-track,
+[data-radix-menu-content]::-webkit-scrollbar-track,
+[cmdk-list]::-webkit-scrollbar-track,
+.scrollbar-visible::-webkit-scrollbar-track {
+  background: transparent;
+}
+[data-radix-select-viewport]::-webkit-scrollbar-thumb,
+[data-radix-menu-content]::-webkit-scrollbar-thumb,
+[cmdk-list]::-webkit-scrollbar-thumb,
+.scrollbar-visible::-webkit-scrollbar-thumb {
+  background-color: hsl(var(--muted-foreground) / 0.45);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}

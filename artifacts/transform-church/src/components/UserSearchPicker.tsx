@@ -91,7 +91,7 @@ export function UserSearchPicker({
           autoComplete="off"
         />
       </div>
-      <div className="max-h-52 overflow-y-auto rounded-md border border-input divide-y divide-border">
+      <div className="max-h-52 overflow-y-auto scrollbar-visible rounded-md border border-input divide-y divide-border">
         {users.length === 0 ? (
           <p className="px-3 py-2 text-sm text-muted-foreground">No one to choose from.</p>
         ) : results.length === 0 ? (

@@ -1188,8 +1188,85 @@ function QuizManager({ moduleId }: { moduleId: number }) {
 
 type Group = { id: number; name: string; memberCount: number };
 
+type CheckOption = { id: string; label: string; icon?: React.ReactNode; hint?: string };
+
+/** Searchable, scrollable checkbox list with Select all / Clear. */
+function MultiSelectList({
+  options,
+  selected,
+  onChange,
+  searchPlaceholder,
+  emptyText,
+}: {
+  options: CheckOption[];
+  selected: Set<string>;
+  onChange: (next: Set<string>) => void;
+  searchPlaceholder: string;
+  emptyText: React.ReactNode;
+}) {
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const filtered = q ? options.filter(o => o.label.toLowerCase().includes(q)) : options;
+  const allShownSelected = filtered.length > 0 && filtered.every(o => selected.has(o.id));
+
+  const toggle = (id: string) => {
+    const next = new Set(selected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    onChange(next);
+  };
+
+  const toggleAllShown = () => {
+    const next = new Set(selected);
+    if (allShownSelected) filtered.forEach(o => next.delete(o.id));
+    else filtered.forEach(o => next.add(o.id));
+    onChange(next);
+  };
+
+  return (
+    <div className="space-y-2">
+      {options.length > 6 && (
+        <Input
+          value={query}
+          onChange={e => setQuery(e.target.value)}
+          placeholder={searchPlaceholder}
+          className="h-8 text-sm"
+        />
+      )}
+      {options.length > 0 && (
+        <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <span>{selected.size} selected</span>
+          <div className="flex gap-3">
+            <button type="button" className="hover:text-foreground underline-offset-2 hover:underline" onClick={toggleAllShown}>
+              {allShownSelected ? (q ? "Deselect shown" : "Deselect all") : (q ? "Select shown" : "Select all")}
+            </button>
+            {selected.size > 0 && (
+              <button type="button" className="hover:text-foreground underline-offset-2 hover:underline" onClick={() => onChange(new Set())}>
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      <div className="max-h-52 overflow-y-auto scrollbar-visible border border-input rounded-md p-1.5 space-y-0.5">
+        {filtered.length === 0 ? (
+          <p className="px-2 py-1.5 text-sm text-muted-foreground">{options.length === 0 ? emptyText : "No matches."}</p>
+        ) : filtered.map(o => (
+          <label key={o.id} className="flex items-center gap-2 text-sm cursor-pointer rounded px-1.5 py-1 hover:bg-muted">
+            <Checkbox checked={selected.has(o.id)} onCheckedChange={() => toggle(o.id)} />
+            {o.icon}
+            <span className="flex-1 min-w-0 truncate">{o.label}</span>
+            {o.hint && <span className="text-xs text-muted-foreground shrink-0">{o.hint}</span>}
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+type SyncStatus = { status: "synced" | "skipped" | "failed"; message?: string };
+
 function AssignmentManager() {
-  const queryClient = useQueryClient();
   const { toast } = useToast();
   const { data: users } = useAdminListUsers();
   const { data: modules } = useListModules(undefined, { query: { queryKey: getListModulesQueryKey() } });
@@ -1198,8 +1275,8 @@ function AssignmentManager() {
   const [assignTo, setAssignTo] = useState<"user" | "group">("user");
   const [assignUnit, setAssignUnit] = useState<"module" | "track">("module");
   const [selectedUser, setSelectedUser] = useState("");
-  const [selectedGroup, setSelectedGroup] = useState("");
-  const [selectedModule, setSelectedModule] = useState("");
+  const [selectedGroups, setSelectedGroups] = useState<Set<string>>(new Set());
+  const [selectedModules, setSelectedModules] = useState<Set<string>>(new Set());
   const [selectedTrack, setSelectedTrack] = useState("");
   const [selectedTrackModuleIds, setSelectedTrackModuleIds] = useState<Set<number>>(new Set());
   const [dueDate, setDueDate] = useState("");
@@ -1207,6 +1284,7 @@ function AssignmentManager() {
   const [resetProgress, setResetProgress] = useState(false);
   const [groups, setGroups] = useState<Group[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -1218,6 +1296,20 @@ function AssignmentManager() {
   }, [open]);
 
   const trackModules = (modules as any[] | undefined)?.filter(module => String(module.trackId) === selectedTrack) ?? [];
+
+  const moduleOptions: CheckOption[] = ((modules as any[] | undefined) ?? []).map((module: any) => ({
+    id: String(module.id),
+    label: module.title,
+    icon: module.isPublic
+      ? <Globe className="w-3 h-3 text-primary shrink-0" />
+      : <Lock className="w-3 h-3 text-muted-foreground shrink-0" />,
+  }));
+
+  const groupOptions: CheckOption[] = groups.map(g => ({
+    id: String(g.id),
+    label: g.name,
+    hint: `${g.memberCount} member${g.memberCount !== 1 ? "s" : ""}`,
+  }));
 
   const handleSelectTrack = (trackId: string) => {
     setSelectedTrack(trackId);
@@ -1238,8 +1330,8 @@ function AssignmentManager() {
 
   const resetForm = () => {
     setSelectedUser("");
-    setSelectedGroup("");
-    setSelectedModule("");
+    setSelectedGroups(new Set());
+    setSelectedModules(new Set());
     setSelectedTrack("");
     setSelectedTrackModuleIds(new Set());
     setDueDate("");
@@ -1247,97 +1339,123 @@ function AssignmentManager() {
     setResetProgress(false);
   };
 
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
   const handleAssign = async (e: React.FormEvent) => {
     e.preventDefault();
-    const hasTarget = assignTo === "user" ? !!selectedUser : !!selectedGroup;
-    if (assignUnit === "module" && (!hasTarget || !selectedModule)) {
-      toast({ title: "Please select a target and module", variant: "destructive" });
-      return;
-    }
-    if (assignUnit === "track" && (!hasTarget || !selectedTrack || selectedTrackModuleIds.size === 0)) {
-      toast({ title: "Please select a target, a track, and at least one module", variant: "destructive" });
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const targetLabel = assignTo === "group"
-        ? `group "${groups.find(g => String(g.id) === selectedGroup)?.name}"`
-        : "user";
-      const extras = [notifyEmail ? "email sent" : "", resetProgress ? "progress reset" : ""].filter(Boolean).join(", ");
+    const targets: Array<{ label: string; body: Record<string, any> }> = assignTo === "user"
+      ? (selectedUser ? [{ label: "user", body: { userIds: [selectedUser] } }] : [])
+      : [...selectedGroups].map(id => ({
+          label: groups.find(g => String(g.id) === id)?.name ?? `Group ${id}`,
+          body: { groupId: parseInt(id) },
+        }));
 
-      if (assignUnit === "module") {
-        const body: Record<string, any> = {
-          moduleId: parseInt(selectedModule),
-          dueDate: dueDate || null,
-          notifyEmail,
-          resetProgress,
-        };
-        if (assignTo === "user") body.userIds = [selectedUser];
-        else body.groupId = parseInt(selectedGroup);
-        const response = await apiFetch("/api/admin/assignments", {
-          method: "POST",
-          body: JSON.stringify(body),
-        });
-        if (!response) throw new Error("Assignment response was empty");
-        const results = await response.json() as Array<{
-          planningCenterSync?: { status: "synced" | "skipped" | "failed"; message?: string };
-        }>;
-        const synced = results.filter(result => result.planningCenterSync?.status === "synced").length;
-        const skipped = results.filter(result => result.planningCenterSync?.status === "skipped").length;
-        const failed = results.filter(result => result.planningCenterSync?.status === "failed");
-        toast({
-          title: `Module assigned to ${targetLabel}${extras ? ` — ${extras}` : ""}`,
-          description: [
-            `${synced} Planning Center profile${synced === 1 ? "" : "s"} updated`,
-            skipped > 0 ? `${skipped} skipped because Church Center is not connected` : "",
-            failed.length > 0
-              ? `${failed.length} failed${failed[0]?.planningCenterSync?.message ? `: ${failed[0].planningCenterSync.message}` : ""}`
-              : "",
-          ].filter(Boolean).join("; ") + ".",
-          variant: failed.length > 0 ? "destructive" : undefined,
-        });
-      } else {
-        const body: Record<string, any> = {
-          moduleIds: [...selectedTrackModuleIds],
-          dueDate: dueDate || null,
-          notifyEmail,
-          resetProgress,
-        };
-        if (assignTo === "user") body.userIds = [selectedUser];
-        else body.groupId = parseInt(selectedGroup);
-        const response = await apiFetch(`/api/admin/tracks/${selectedTrack}/assign`, {
-          method: "POST",
-          body: JSON.stringify(body),
-        });
-        if (!response) throw new Error("Assignment response was empty");
-        const results = await response.json() as Array<{
-          trackPlanningCenterSync?: { status: "synced" | "skipped" | "failed"; message?: string };
-          modules: Array<{ planningCenterSync?: { status: "synced" | "skipped" | "failed" } }>;
-        }>;
-        const trackSynced = results.filter(result => result.trackPlanningCenterSync?.status === "synced").length;
-        const trackSkipped = results.filter(result => result.trackPlanningCenterSync?.status === "skipped").length;
-        const trackFailed = results.filter(result => result.trackPlanningCenterSync?.status === "failed");
-        const moduleSynced = results.flatMap(result => result.modules ?? [])
-          .filter(module => module.planningCenterSync?.status === "synced").length;
-        const trackName = tracks?.find((track: any) => String(track.id) === selectedTrack)?.name ?? "Track";
-        toast({
-          title: `"${trackName}" (${selectedTrackModuleIds.size} module${selectedTrackModuleIds.size === 1 ? "" : "s"}) assigned to ${targetLabel}${extras ? ` — ${extras}` : ""}`,
-          description: [
-            `${trackSynced} track profile${trackSynced === 1 ? "" : "s"} + ${moduleSynced} module profile${moduleSynced === 1 ? "" : "s"} updated in Planning Center`,
-            trackSkipped > 0 ? `${trackSkipped} skipped because Church Center is not connected` : "",
-            trackFailed.length > 0 ? `${trackFailed.length} track sync${trackFailed.length === 1 ? "" : "es"} failed` : "",
-          ].filter(Boolean).join("; ") + ".",
-          variant: trackFailed.length > 0 ? "destructive" : undefined,
+    if (targets.length === 0) {
+      toast({ title: assignTo === "user" ? "Please select a student" : "Please select at least one group", variant: "destructive" });
+      return;
+    }
+    if (assignUnit === "module" && selectedModules.size === 0) {
+      toast({ title: "Please select at least one module", variant: "destructive" });
+      return;
+    }
+    if (assignUnit === "track" && (!selectedTrack || selectedTrackModuleIds.size === 0)) {
+      toast({ title: "Please select a track and at least one module", variant: "destructive" });
+      return;
+    }
+
+    const common = { dueDate: dueDate || null, notifyEmail, resetProgress };
+    const extras = [notifyEmail ? "email sent" : "", resetProgress ? "progress reset" : ""].filter(Boolean).join(", ");
+    const targetLabel = assignTo === "user"
+      ? "user"
+      : targets.length === 1 ? `group "${targets[0].label}"` : plural(targets.length, "group");
+
+    // One request per (target × module) for modules, or per target for a track.
+    const jobs: Array<{ path: string; body: Record<string, any>; what: string }> = [];
+    if (assignUnit === "module") {
+      for (const target of targets) {
+        for (const moduleId of selectedModules) {
+          const title = moduleOptions.find(m => m.id === moduleId)?.label ?? `Module ${moduleId}`;
+          jobs.push({
+            path: "/api/admin/assignments",
+            body: { ...common, ...target.body, moduleId: parseInt(moduleId) },
+            what: `"${title}" → ${target.label}`,
+          });
+        }
+      }
+    } else {
+      for (const target of targets) {
+        jobs.push({
+          path: `/api/admin/tracks/${selectedTrack}/assign`,
+          body: { ...common, ...target.body, moduleIds: [...selectedTrackModuleIds] },
+          what: target.label,
         });
       }
+    }
+
+    setSubmitting(true);
+    setProgress({ done: 0, total: jobs.length });
+    let synced = 0, skipped = 0, syncFailed = 0, moduleSynced = 0;
+    const failedJobs: string[] = [];
+
+    for (const job of jobs) {
+      try {
+        const response = await apiFetch(job.path, { method: "POST", body: JSON.stringify(job.body) });
+        if (!response) throw new Error("Assignment response was empty");
+        const results = await response.json() as Array<{
+          planningCenterSync?: SyncStatus;
+          trackPlanningCenterSync?: SyncStatus;
+          modules?: Array<{ planningCenterSync?: SyncStatus }>;
+        }>;
+        for (const result of results ?? []) {
+          const sync = assignUnit === "module" ? result.planningCenterSync : result.trackPlanningCenterSync;
+          if (sync?.status === "synced") synced++;
+          else if (sync?.status === "skipped") skipped++;
+          else if (sync?.status === "failed") syncFailed++;
+          moduleSynced += (result.modules ?? []).filter(m => m.planningCenterSync?.status === "synced").length;
+        }
+      } catch {
+        failedJobs.push(job.what);
+      }
+      setProgress(p => p ? { ...p, done: p.done + 1 } : p);
+    }
+
+    const okCount = jobs.length - failedJobs.length;
+    const unitLabel = assignUnit === "module"
+      ? (selectedModules.size === 1
+          ? `"${moduleOptions.find(m => selectedModules.has(m.id))?.label ?? "Module"}"`
+          : plural(selectedModules.size, "module"))
+      : `"${tracks?.find((track: any) => String(track.id) === selectedTrack)?.name ?? "Track"}" (${plural(selectedTrackModuleIds.size, "module")})`;
+
+    if (okCount === 0) {
+      toast({ title: `Failed to assign ${assignUnit === "module" ? "modules" : "track"}`, description: failedJobs.slice(0, 3).join("; "), variant: "destructive" });
+    } else {
+      const pcoLine = assignUnit === "module"
+        ? `${plural(synced, "Planning Center profile")} updated`
+        : `${plural(synced, "track profile")} + ${plural(moduleSynced, "module profile")} updated in Planning Center`;
+      toast({
+        title: `${unitLabel} assigned to ${targetLabel}${extras ? ` — ${extras}` : ""}`,
+        description: [
+          pcoLine,
+          skipped > 0 ? `${skipped} skipped because Church Center is not connected` : "",
+          syncFailed > 0 ? `${syncFailed} Planning Center sync${syncFailed === 1 ? "" : "s"} failed` : "",
+          failedJobs.length > 0
+            ? `${failedJobs.length} of ${jobs.length} assignments failed (${failedJobs.slice(0, 3).join("; ")}${failedJobs.length > 3 ? "…" : ""})`
+            : "",
+        ].filter(Boolean).join("; ") + ".",
+        variant: failedJobs.length > 0 || syncFailed > 0 ? "destructive" : undefined,
+      });
+    }
+
+    setSubmitting(false);
+    setProgress(null);
+    if (failedJobs.length === 0) {
       setOpen(false);
       resetForm();
-    } catch {
-      toast({ title: `Failed to assign ${assignUnit}`, variant: "destructive" });
-    } finally {
-      setSubmitting(false);
     }
   };
+
+  const jobCount = (assignTo === "user" ? (selectedUser ? 1 : 0) : selectedGroups.size)
+    * (assignUnit === "module" ? selectedModules.size : 1);
 
   return (
     <div>
@@ -1345,8 +1463,8 @@ function AssignmentManager() {
         <DialogTrigger asChild>
           <Button variant="outline"><Users className="w-4 h-4 mr-2" /> Assign Module / Track</Button>
         </DialogTrigger>
-        <DialogContent className="max-w-md">
-          <DialogHeader><DialogTitle>Assign Training {assignUnit === "track" ? "Track" : "Module"}</DialogTitle></DialogHeader>
+        <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto scrollbar-visible">
+          <DialogHeader><DialogTitle>Assign Training {assignUnit === "track" ? "Track" : "Modules"}</DialogTitle></DialogHeader>
           <form onSubmit={handleAssign} className="space-y-4">
             <div className="flex rounded-lg border border-input overflow-hidden">
               <button
@@ -1354,7 +1472,7 @@ function AssignmentManager() {
                 className={`flex-1 py-2 text-sm font-medium transition-colors ${assignUnit === "module" ? "bg-primary text-primary-foreground" : "bg-background text-muted-foreground hover:bg-muted"}`}
                 onClick={() => setAssignUnit("module")}
               >
-                Module
+                Modules
               </button>
               <button
                 type="button"
@@ -1379,7 +1497,7 @@ function AssignmentManager() {
                 className={`flex-1 py-2 text-sm font-medium transition-colors ${assignTo === "group" ? "bg-primary text-primary-foreground" : "bg-background text-muted-foreground hover:bg-muted"}`}
                 onClick={() => setAssignTo("group")}
               >
-                Group
+                Groups
               </button>
             </div>
 
@@ -1393,37 +1511,26 @@ function AssignmentManager() {
                 />
               </FormField>
             ) : (
-              <FormField label="Group">
-                <Select value={selectedGroup} onValueChange={setSelectedGroup}>
-                  <SelectTrigger><SelectValue placeholder="Select a group..." /></SelectTrigger>
-                  <SelectContent>
-                    {groups.length === 0 ? (
-                      <div className="px-3 py-2 text-sm text-muted-foreground">No groups yet. Create one in Users &amp; Progress.</div>
-                    ) : groups.map(g => (
-                      <SelectItem key={g.id} value={String(g.id)}>
-                        {g.name} ({g.memberCount} member{g.memberCount !== 1 ? "s" : ""})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+              <FormField label="Groups">
+                <MultiSelectList
+                  options={groupOptions}
+                  selected={selectedGroups}
+                  onChange={setSelectedGroups}
+                  searchPlaceholder="Search groups..."
+                  emptyText={<>No groups yet. Create one in Users &amp; Progress.</>}
+                />
               </FormField>
             )}
 
             {assignUnit === "module" ? (
-              <FormField label="Module">
-                <Select value={selectedModule} onValueChange={setSelectedModule}>
-                  <SelectTrigger><SelectValue placeholder="Select a module..." /></SelectTrigger>
-                  <SelectContent>
-                    {(modules as any[])?.map((module: any) => (
-                      <SelectItem key={module.id} value={String(module.id)}>
-                        <span className="flex items-center gap-1.5">
-                          {module.isPublic ? <Globe className="w-3 h-3 text-primary" /> : <Lock className="w-3 h-3 text-muted-foreground" />}
-                          {module.title}
-                        </span>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+              <FormField label="Modules">
+                <MultiSelectList
+                  options={moduleOptions}
+                  selected={selectedModules}
+                  onChange={setSelectedModules}
+                  searchPlaceholder="Search modules..."
+                  emptyText="No modules yet."
+                />
               </FormField>
             ) : (
               <>
@@ -1442,7 +1549,7 @@ function AssignmentManager() {
                     {trackModules.length === 0 ? (
                       <p className="text-sm text-muted-foreground">This track has no modules yet.</p>
                     ) : (
-                      <div className="space-y-2 max-h-48 overflow-y-auto border border-input rounded-md p-3">
+                      <div className="space-y-2 max-h-48 overflow-y-auto scrollbar-visible border border-input rounded-md p-3">
                         {trackModules.map((module: any) => (
                           <label key={module.id} className="flex items-center gap-2 text-sm cursor-pointer">
                             <Checkbox
@@ -1500,7 +1607,11 @@ function AssignmentManager() {
             </div>
 
             <Button type="submit" className="w-full" disabled={submitting}>
-              {submitting ? "Assigning..." : assignUnit === "track" ? "Assign Track" : "Assign Module"}
+              {submitting
+                ? `Assigning${progress ? ` ${progress.done}/${progress.total}` : ""}...`
+                : assignUnit === "track"
+                  ? (assignTo === "group" && selectedGroups.size > 1 ? `Assign Track to ${selectedGroups.size} Groups` : "Assign Track")
+                  : jobCount > 1 ? `Assign (${jobCount} assignments)` : "Assign Module"}
             </Button>
           </form>
         </DialogContent>
