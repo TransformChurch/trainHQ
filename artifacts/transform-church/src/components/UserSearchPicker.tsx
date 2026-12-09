@@ -91,7 +91,7 @@ export function UserSearchPicker({
           autoComplete="off"
         />
       </div>
-      <div className="max-h-52 overflow-y-auto scrollbar-visible rounded-md border border-input divide-y divide-border">
+      <div className="max-h-52 overflow-y-auto scrollbar-visible scroll-hint rounded-md border border-input divide-y divide-border">
         {users.length === 0 ? (
           <p className="px-3 py-2 text-sm text-muted-foreground">No one to choose from.</p>
         ) : results.length === 0 ? (
@@ -102,7 +102,7 @@ export function UserSearchPicker({
               key={user.id}
               type="button"
               onClick={() => onChange(user.id)}
-              className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-sm hover:bg-muted/60 focus:bg-muted/60 focus:outline-none"
+              className="flex w-full items-center justify-between gap-3 px-3 py-2.5 sm:py-1.5 text-left text-sm hover:bg-muted/60 focus:bg-muted/60 focus:outline-none"
             >
               <span className="min-w-0">
                 <span className="block font-medium truncate">{fullName(user)}</span>

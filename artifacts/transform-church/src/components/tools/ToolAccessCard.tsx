@@ -114,7 +114,7 @@ export function ToolAccessCard({
               autoComplete="off"
             />
             {matches.length > 0 && (
-              <ul className="absolute z-10 mt-1 max-h-60 w-full overflow-y-auto rounded-md border bg-popover text-sm shadow-md">
+              <ul className="absolute z-10 mt-1 max-h-60 w-full overflow-y-auto scroll-hint scroll-hint-popover rounded-md border bg-popover text-sm shadow-md">
                 {matches.map((user) => (
                   <li key={user.id}>
                     <button

@@ -230,7 +230,7 @@ export function WikiDriveSyncCard() {
         </CardContent>
       </Card>
       <Dialog open={folderBrowserOpen} onOpenChange={setFolderBrowserOpen}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+        <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Choose Wiki source folder</DialogTitle>
           </DialogHeader>

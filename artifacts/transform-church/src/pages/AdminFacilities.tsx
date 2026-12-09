@@ -718,7 +718,7 @@ export default function AdminFacilities() {
       </Dialog>
 
       <Dialog open={requestDialogOpen} onOpenChange={setRequestDialogOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader><DialogTitle>{requestDraft.id ? "Edit Request Card" : "Add Request Card"}</DialogTitle></DialogHeader>
           <form onSubmit={saveRequest} className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">

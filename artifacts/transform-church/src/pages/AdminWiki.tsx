@@ -529,7 +529,7 @@ export default function AdminWiki({ wikiKey = "wiki", wikiName = "Wiki" }: Admin
           setImportFileName("");
         }
       }}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>Import {wikiName} content</DialogTitle>
           </DialogHeader>
@@ -619,7 +619,7 @@ export default function AdminWiki({ wikiKey = "wiki", wikiName = "Wiki" }: Admin
       </Dialog>
 
       <Dialog open={articleDialogOpen} onOpenChange={setArticleDialogOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
           <DialogHeader><DialogTitle>{articleDraft.id ? "Edit Article" : "Add Article"}</DialogTitle></DialogHeader>
           <form onSubmit={saveArticle} className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">
@@ -668,7 +668,7 @@ export default function AdminWiki({ wikiKey = "wiki", wikiName = "Wiki" }: Admin
       </Dialog>
 
       <Dialog open={!!previewArticle} onOpenChange={(open) => !open && setPreviewArticle(null)}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader><DialogTitle>{previewArticle?.title}</DialogTitle></DialogHeader>
           {previewArticle && <WikiMarkdown content={previewArticle.content} />}
         </DialogContent>
@@ -683,7 +683,7 @@ export default function AdminWiki({ wikiKey = "wiki", wikiName = "Wiki" }: Admin
           }
         }}
       >
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Shield className="h-5 w-5" />

@@ -786,7 +786,7 @@ function ModuleManager({ trackId, compact = false }: { trackId: number; compact?
           <DialogTrigger asChild>
             <Button size="sm" variant="outline"><Plus className="w-3.5 h-3.5 mr-1" /> Add Module</Button>
           </DialogTrigger>
-          <DialogContent className="max-h-[90vh] overflow-y-auto">
+          <DialogContent className="max-h-[90dvh] overflow-y-auto">
             <DialogHeader><DialogTitle>Add Module</DialogTitle></DialogHeader>
             <form onSubmit={handleCreate} className="space-y-4">
               <FormField label="Title"><Input value={title} onChange={e => setTitle(e.target.value)} required /></FormField>
@@ -840,7 +840,7 @@ function ModuleManager({ trackId, compact = false }: { trackId: number; compact?
 
       {/* Edit Module Dialog */}
       <Dialog open={!!editingModule} onOpenChange={v => { if (!v) setEditingModule(null); }}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader><DialogTitle>Edit Module</DialogTitle></DialogHeader>
           <form onSubmit={handleEdit} className="space-y-4">
             <FormField label="Title"><Input value={editTitle} onChange={e => setEditTitle(e.target.value)} required /></FormField>
@@ -1235,7 +1235,7 @@ function MultiSelectList({
       )}
       {options.length > 0 && (
         <div className="flex items-center justify-between text-xs text-muted-foreground">
-          <span>{selected.size} selected</span>
+          <span>{selected.size} of {options.length} selected{filtered.length > 6 ? " · scroll for more" : ""}</span>
           <div className="flex gap-3">
             <button type="button" className="hover:text-foreground underline-offset-2 hover:underline" onClick={toggleAllShown}>
               {allShownSelected ? (q ? "Deselect shown" : "Deselect all") : (q ? "Select shown" : "Select all")}
@@ -1248,11 +1248,11 @@ function MultiSelectList({
           </div>
         </div>
       )}
-      <div className="max-h-52 overflow-y-auto scrollbar-visible border border-input rounded-md p-1.5 space-y-0.5">
+      <div className="max-h-60 sm:max-h-52 overflow-y-auto scrollbar-visible scroll-hint border border-input rounded-md p-1.5 space-y-0.5">
         {filtered.length === 0 ? (
           <p className="px-2 py-1.5 text-sm text-muted-foreground">{options.length === 0 ? emptyText : "No matches."}</p>
         ) : filtered.map(o => (
-          <label key={o.id} className="flex items-center gap-2 text-sm cursor-pointer rounded px-1.5 py-1 hover:bg-muted">
+          <label key={o.id} className="flex items-center gap-2 text-sm cursor-pointer rounded px-1.5 py-2 sm:py-1 hover:bg-muted">
             <Checkbox checked={selected.has(o.id)} onCheckedChange={() => toggle(o.id)} />
             {o.icon}
             <span className="flex-1 min-w-0 truncate">{o.label}</span>
@@ -1463,7 +1463,7 @@ function AssignmentManager() {
         <DialogTrigger asChild>
           <Button variant="outline"><Users className="w-4 h-4 mr-2" /> Assign Module / Track</Button>
         </DialogTrigger>
-        <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto scrollbar-visible">
+        <DialogContent className="max-w-md max-h-[90dvh] overflow-y-auto scrollbar-visible">
           <DialogHeader><DialogTitle>Assign Training {assignUnit === "track" ? "Track" : "Modules"}</DialogTitle></DialogHeader>
           <form onSubmit={handleAssign} className="space-y-4">
             <div className="flex rounded-lg border border-input overflow-hidden">
@@ -1549,7 +1549,7 @@ function AssignmentManager() {
                     {trackModules.length === 0 ? (
                       <p className="text-sm text-muted-foreground">This track has no modules yet.</p>
                     ) : (
-                      <div className="space-y-2 max-h-48 overflow-y-auto scrollbar-visible border border-input rounded-md p-3">
+                      <div className="space-y-2 max-h-48 overflow-y-auto scrollbar-visible scroll-hint border border-input rounded-md p-3">
                         {trackModules.map((module: any) => (
                           <label key={module.id} className="flex items-center gap-2 text-sm cursor-pointer">
                             <Checkbox
@@ -2416,7 +2416,7 @@ export default function AdminContent({ section = "modules" }: { section?: AdminC
               <DialogTrigger asChild>
                 <Button><Plus className="w-4 h-4 mr-2" /> New Track</Button>
               </DialogTrigger>
-              <DialogContent className="max-h-[90vh] overflow-y-auto">
+              <DialogContent className="max-h-[90dvh] overflow-y-auto">
                 <DialogHeader><DialogTitle>Create Training Track</DialogTitle></DialogHeader>
                 <form onSubmit={handleCreateTrack} className="space-y-4">
                   <FormField label="Track Name"><Input value={trackName} onChange={e => setTrackName(e.target.value)} required /></FormField>
@@ -2432,7 +2432,7 @@ export default function AdminContent({ section = "modules" }: { section?: AdminC
 
       {/* Edit Track Dialog */}
       <Dialog open={!!editingTrack} onOpenChange={v => { if (!v) setEditingTrack(null); }}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader><DialogTitle>Edit Track</DialogTitle></DialogHeader>
           <form onSubmit={handleEditTrack} className="space-y-4">
             <FormField label="Track Name"><Input value={editTrackName} onChange={e => setEditTrackName(e.target.value)} required /></FormField>
