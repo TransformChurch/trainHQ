@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { getAuth } from "../middlewares/auth";
-import { db, tracksTable, modulesTable, assignmentsTable, contentEditorGrantsTable } from "@workspace/db";
+import { db, tracksTable, modulesTable, assignmentsTable, contentEditorGrantsTable, trackAssignmentsTable, quizResultsTable, moduleCompletionsTable } from "@workspace/db";
 import { eq, inArray, and, or } from "drizzle-orm";
 import { requireAuth, requireManagerOrAdmin, getDbUser } from "../middlewares/requireAuth";
 import { CreateTrackBody, UpdateTrackBody } from "@workspace/api-zod";
@@ -43,6 +43,74 @@ router.get("/", requireAuth, async (req, res) => {
 
     res.json(tracks.map(t => ({ ...t, createdAt: t.createdAt.toISOString() })));
   } catch {
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// GET /tracks/subscribed — the signed-in person's subscribed tracks, each
+// with its modules and per-module status, for My Queue and the dashboard.
+// Must stay above GET /:trackId.
+router.get("/subscribed", requireAuth, async (req, res) => {
+  try {
+    const auth = getAuth(req);
+    const dbUser = await getDbUser(auth!.userId!);
+    if (!dbUser) { res.json([]); return; }
+
+    const subscriptions = await db
+      .select({ sub: trackAssignmentsTable, track: tracksTable })
+      .from(trackAssignmentsTable)
+      .innerJoin(tracksTable, eq(trackAssignmentsTable.trackId, tracksTable.id))
+      .where(eq(trackAssignmentsTable.userId, dbUser.id));
+    if (subscriptions.length === 0) { res.json([]); return; }
+
+    const trackIds = subscriptions.map(row => row.track.id);
+    const [modules, assignments, quizResults, completions] = await Promise.all([
+      db.select().from(modulesTable).where(inArray(modulesTable.trackId, trackIds)).orderBy(modulesTable.order),
+      db.select().from(assignmentsTable).where(eq(assignmentsTable.userId, dbUser.id)),
+      db.select().from(quizResultsTable).where(eq(quizResultsTable.userId, dbUser.id)),
+      db.select().from(moduleCompletionsTable).where(eq(moduleCompletionsTable.userId, dbUser.id)),
+    ]);
+    const assignmentByModule = new Map<number, typeof assignments[number]>();
+    for (const a of assignments) if (!assignmentByModule.has(a.moduleId)) assignmentByModule.set(a.moduleId, a);
+    const passed = new Set(quizResults.filter(r => r.passed).map(r => r.moduleId));
+    const completed = new Set(completions.map(c => c.moduleId));
+
+    const result = subscriptions
+      .map(({ sub, track }) => {
+        const trackModules = modules
+          // Only modules this person can open: assigned to them, or public.
+          .filter(m => m.trackId === track.id && (m.isPublic || assignmentByModule.has(m.id)))
+          .map(m => {
+            const a = assignmentByModule.get(m.id);
+            return {
+              moduleId: m.id,
+              title: m.title,
+              description: m.description,
+              assignmentId: a?.id ?? null,
+              dueDate: a?.dueDate ? a.dueDate.toISOString() : null,
+              isNew: a ? a.seenAt === null : false,
+              completed: completed.has(m.id) || passed.has(m.id),
+            };
+          });
+        const dueDates = trackModules.map(m => m.dueDate).filter((d): d is string => !!d).sort();
+        return {
+          trackId: track.id,
+          name: track.name,
+          description: track.description,
+          imageUrl: track.imageUrl,
+          subscribedAt: sub.assignedAt.toISOString(),
+          totalCount: trackModules.length,
+          completedCount: trackModules.filter(m => m.completed).length,
+          newCount: trackModules.filter(m => m.isNew).length,
+          nextDueDate: dueDates[0] ?? null,
+          modules: trackModules,
+        };
+      })
+      .sort((a, b) => b.subscribedAt.localeCompare(a.subscribedAt));
+
+    res.json(result);
+  } catch (err) {
+    req.log.error({ err }, "Listing subscribed tracks failed");
     res.status(500).json({ error: "Internal server error" });
   }
 });

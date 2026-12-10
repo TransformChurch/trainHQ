@@ -2,17 +2,20 @@ import { useListQueue, useRemoveFromQueue, getListQueueQueryKey } from "@workspa
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Link } from "wouter";
-import { BookmarkMinus, PlayCircle, Clock } from "lucide-react";
+import { BookmarkMinus, PlayCircle, Clock, Layers, Video } from "lucide-react";
+import { useSubscribedTracks } from "@/lib/subscribedTracks";
+import { SubscribedTrackCard } from "@/components/tracks/SubscribedTrackCard";
 import { useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 
 export default function Queue() {
   const { data: queueItems, isLoading } = useListQueue();
+  const { data: tracks, isLoading: loadingTracks } = useSubscribedTracks();
   const { mutate: removeFromQueue } = useRemoveFromQueue();
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
-  if (isLoading) return <div className="p-8 text-center animate-pulse bg-muted h-8 w-1/3 mx-auto"></div>;
+  if (isLoading || loadingTracks) return <div className="p-8 text-center animate-pulse bg-muted h-8 w-1/3 mx-auto"></div>;
 
   const handleRemove = (videoId: number) => {
     removeFromQueue({ videoId }, {
@@ -27,16 +30,37 @@ export default function Queue() {
     <div className="space-y-8 animate-in fade-in duration-500">
       <div>
         <h1 className="text-3xl font-bold font-serif">My Queue</h1>
-        <p className="text-muted-foreground mt-2">Videos you've saved to watch later.</p>
+        <p className="text-muted-foreground mt-2">Your assigned tracks and the videos you've saved to watch later.</p>
       </div>
 
+      {tracks && tracks.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-xl font-bold flex items-center gap-2">
+            <Layers className="w-5 h-5 text-primary" /> Your Tracks
+          </h2>
+          <div className="grid grid-cols-1 gap-3">
+            {tracks.map(track => (
+              <SubscribedTrackCard key={track.trackId} track={track} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {tracks && tracks.length > 0 && queueItems && queueItems.length > 0 && (
+        <h2 className="text-xl font-bold flex items-center gap-2 -mb-4">
+          <Video className="w-5 h-5" /> Saved Videos
+        </h2>
+      )}
+
       {!queueItems || queueItems.length === 0 ? (
+        tracks && tracks.length > 0 ? null : (
         <div className="text-center py-16 border border-dashed rounded-xl bg-muted/10">
           <Clock className="w-12 h-12 mx-auto text-muted-foreground mb-4 opacity-50" />
           <h3 className="text-lg font-medium">Your queue is empty</h3>
           <p className="text-muted-foreground mt-1 mb-4">Save videos as you browse to watch them later.</p>
           <Link href="/tracks"><Button>Browse Tracks</Button></Link>
         </div>
+        )
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {queueItems.map(item => (

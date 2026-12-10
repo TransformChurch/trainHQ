@@ -6,10 +6,13 @@ import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { GrowthTrackStatus } from "@/components/dashboard/GrowthTrackStatus";
+import { useSubscribedTracks } from "@/lib/subscribedTracks";
+import { SubscribedTrackCard } from "@/components/tracks/SubscribedTrackCard";
 
 export default function Dashboard() {
   const { data: summary, isLoading, error } = useGetDashboardSummary();
   const { data: user } = useGetMe();
+  const { data: subscribedTracks = [] } = useSubscribedTracks();
 
   if (isLoading) {
     return (
@@ -46,6 +49,10 @@ export default function Dashboard() {
 
   const isProfileIncomplete = user && (!user.phone || !user.firstName || !user.lastName);
   const isPlanningCenterManaged = Boolean(user?.planningCenterPersonId);
+  // Modules that belong to a subscribed track are shown inside that track's
+  // card instead of one by one.
+  const subscribedTrackIds = new Set(subscribedTracks.map(track => track.trackId));
+  const individualAssignments = assignedModules.filter((a: any) => !subscribedTrackIds.has(a.module?.trackId));
   const newAssignmentsCount = assignedModules.filter((a: any) => a.isNew).length;
 
   return (
@@ -131,7 +138,7 @@ export default function Dashboard() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         <div className="lg:col-span-2 space-y-8">
-          {assignedModules.length > 0 && (
+          {(individualAssignments.length > 0 || subscribedTracks.length > 0) && (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-xl font-bold flex items-center gap-2">
@@ -145,7 +152,10 @@ export default function Dashboard() {
                 </h2>
               </div>
               <div className="grid grid-cols-1 gap-4">
-                {assignedModules.map((assignment: any) => {
+                {subscribedTracks.map(track => (
+                  <SubscribedTrackCard key={`track-${track.trackId}`} track={track} />
+                ))}
+                {individualAssignments.map((assignment: any) => {
                   const isNew = assignment.isNew;
                   return (
                     <Card
