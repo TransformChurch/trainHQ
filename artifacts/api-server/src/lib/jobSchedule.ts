@@ -46,6 +46,10 @@ export const FIXED_JOB_TIMES: Record<FixedJobId, EasternTime & { path: string; s
 };
 
 export const WEEKLY_PULSE_PATH = "/api/weekly-pulse/run-scheduled";
+// { "active": true } while a Messaging send is unfinished (written by
+// lib/broadcastSender.ts), so the Worker knows to wake the API to resume it.
+export const BROADCAST_ACTIVE_KEY = "system/broadcast-active.json";
+export const BROADCAST_RESUME_PATH = "/api/group-broadcasts/resume";
 export const PULSE_SCHEDULE_KEY = "system/weekly-pulse-schedule.json";
 
 // One Weekly Pulse send time: a weekday and a time ("HH:MM", 24-hour,

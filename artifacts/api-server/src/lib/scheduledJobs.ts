@@ -146,6 +146,13 @@ function isInternalSchedulerCall(req: Request): boolean {
   return (req.header("host") ?? "").split(":")[0] === "internal";
 }
 
+// For Worker calls that aren't one of the scheduled jobs above.
+export function isAuthorizedWorkerCall(req: Request): boolean {
+  const expected = process.env.WEEKLY_PULSE_RUN_SECRET;
+  const provided = req.header("x-internal-secret") ?? "";
+  return Boolean(expected && provided && secretsMatch(provided, expected));
+}
+
 // Replaces each route's inline secret check. Sends the 401 itself and
 // returns false when the call isn't authorized.
 export async function authorizeScheduledCall(req: Request, res: Response, id: ScheduledJobId): Promise<boolean> {

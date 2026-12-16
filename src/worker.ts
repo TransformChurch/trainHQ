@@ -12,6 +12,8 @@
 // See: https://developers.cloudflare.com/containers/configuration/workers-connections/
 import { Container, ContainerProxy, getContainer } from "@cloudflare/containers";
 import {
+  BROADCAST_ACTIVE_KEY,
+  BROADCAST_RESUME_PATH,
   DEFAULT_PULSE_SEND_TIMES,
   dueJobs,
   FIXED_JOB_TIMES,
@@ -50,6 +52,11 @@ export interface Env {
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
   GOOGLE_API_KEY?: string;
+  // Messaging (texts). See wrangler.toml's secrets list.
+  TWILIO_ACCOUNT_SID?: string;
+  TWILIO_AUTH_TOKEN?: string;
+  TWILIO_MESSAGING_SERVICE_SID?: string;
+  TWILIO_FROM_NUMBER?: string;
   // Google Cloud service-account JSON key (one line), used only by the Wiki
   // Drive sync (lib/googleServiceAccount.ts / lib/wikiDriveSync.ts) to read
   // the staff Drive folder -- unrelated to GOOGLE_API_KEY above, which is a
@@ -122,6 +129,10 @@ export class TransformChurchContainer extends Container<Env> {
     RESEND_API_KEY: env.RESEND_API_KEY ?? "",
     EMAIL_FROM: env.EMAIL_FROM ?? "",
     GOOGLE_API_KEY: env.GOOGLE_API_KEY ?? "",
+    TWILIO_ACCOUNT_SID: env.TWILIO_ACCOUNT_SID ?? "",
+    TWILIO_AUTH_TOKEN: env.TWILIO_AUTH_TOKEN ?? "",
+    TWILIO_MESSAGING_SERVICE_SID: env.TWILIO_MESSAGING_SERVICE_SID ?? "",
+    TWILIO_FROM_NUMBER: env.TWILIO_FROM_NUMBER ?? "",
     GOOGLE_SERVICE_ACCOUNT_KEY: env.GOOGLE_SERVICE_ACCOUNT_KEY ?? "",
     // CORS defaults match the app's own safe-by-default behavior: blank
     // origins means same-origin only, credentials off, framing self-only.
@@ -227,6 +238,17 @@ async function readPulseSlots(workerEnv: Env): Promise<string[]> {
   }
 }
 
+// Is a Messaging send unfinished? (flag written by lib/broadcastSender.ts)
+async function broadcastActive(workerEnv: Env): Promise<boolean> {
+  try {
+    const object = await workerEnv.STORAGE_BUCKET.get(BROADCAST_ACTIVE_KEY);
+    return object ? (JSON.parse(await object.text()) as { active?: unknown }).active === true : false;
+  } catch (error) {
+    console.error(`Could not read the broadcast flag: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+}
+
 async function callContainer(workerEnv: Env, path: string, secret: string, label: string, extraHeaders: Record<string, string> = {}) {
   const request = new Request(`https://internal${path}`, {
     method: "POST",
@@ -249,6 +271,9 @@ async function runDueJobs(instant: Date, workerEnv: Env): Promise<void> {
   if (pulseSlot) {
     // The slot tells the API which Pulses to send (those with this send time).
     calls.push(callContainer(workerEnv, WEEKLY_PULSE_PATH, workerEnv.WEEKLY_PULSE_RUN_SECRET ?? "", "weekly_pulse", { "x-pulse-slot": pulseSlot }));
+  }
+  if (await broadcastActive(workerEnv)) {
+    calls.push(callContainer(workerEnv, BROADCAST_RESUME_PATH, workerEnv.WEEKLY_PULSE_RUN_SECRET ?? "", "broadcast_resume"));
   }
   await Promise.all(calls);
 }

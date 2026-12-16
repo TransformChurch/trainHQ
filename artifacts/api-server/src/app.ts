@@ -65,6 +65,8 @@ app.use(cors({
   methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Authorization", "Content-Type"],
 }));
+// A 10,000-row CSV send is well past the default 100 KB body limit.
+app.use("/api/group-broadcasts/send", express.json({ limit: "3mb" }));
 // Direct object uploads must remain an unread stream, including uploads whose
 // file MIME type happens to be JSON or form data.
 app.use(express.json({

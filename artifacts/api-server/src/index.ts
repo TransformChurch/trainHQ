@@ -26,6 +26,11 @@ app.listen(port, (err) => {
 
   logger.info({ port }, "Server listening");
 
+  // Finish any Messaging send a restart interrupted (lib/broadcastSender.ts).
+  import("./lib/broadcastSender")
+    .then(({ resumeBroadcasts }) => resumeBroadcasts())
+    .catch((error) => logger.error({ err: error }, "Could not resume Messaging sends"));
+
   // Keep the Worker's copy of the Weekly Pulse send times current after every
   // deploy/restart (lib/pulseSchedule.ts). Best-effort.
   import("./lib/pulseSchedule")

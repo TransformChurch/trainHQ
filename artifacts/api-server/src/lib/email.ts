@@ -153,11 +153,17 @@ export async function sendIndividualEmails(
     const batch = to.slice(start, start + EMAIL_BATCH_SIZE);
     let result: SendEmailResult;
     try {
-      const response = await fetch("https://api.resend.com/emails/batch", {
+      const request = {
         method: "POST",
         headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify(batch.map((address) => ({ from, to: [address], subject, html: brandedHtml }))),
-      });
+      };
+      let response = await fetch("https://api.resend.com/emails/batch", request);
+      // Rate limited means nothing was sent, so it's safe to try again.
+      for (let attempt = 0; response.status === 429 && attempt < 3; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1_000 * 2 ** attempt));
+        response = await fetch("https://api.resend.com/emails/batch", request);
+      }
       if (response.ok) {
         result = { sent: true };
       } else {

@@ -1,21 +1,22 @@
 // "Group Texting" (and, as of 2026-10-02, email) -- an admin-triggered,
 // one-way broadcast sent to a Planning Center Group's members, a Planning
-// Center People List, or a CSV-uploaded list, over SMS (Twilio) or email (Resend, via the same
-// lib/email.ts helper weeklyPulse.ts uses). On-demand only: no cron, no
-// persistent "config" to enable/disable, just compose a message, resolve
-// recipients, send, and log the result for a history list in the admin UI.
+// Center People List, or a CSV-uploaded list, over SMS (Twilio) or email
+// (Resend). On-demand only: compose a message, resolve recipients, queue
+// them, and let lib/broadcastSender.ts send in the background while the admin
+// UI shows progress and history.
 //
 // Planning Center Groups membership (GET /groups/v2/groups/{id}/memberships)
 // is a documented, stable PCO Groups endpoint -- unlike the group *events/
 // attendances* endpoint weeklyPulse.ts has to guess at for attendance
 // counts, this one is just "who is in this group" and is not a guess.
 import { Router, type IRouter, type Request, type Response } from "express";
-import { db, groupBroadcastsTable, type GroupBroadcast } from "@workspace/db";
-import { desc } from "drizzle-orm";
+import { db, groupBroadcastRecipientsTable, groupBroadcastsTable, type GroupBroadcast } from "@workspace/db";
+import { desc, eq, sql } from "drizzle-orm";
 import { requireToolAccess } from "../middlewares/requireToolAccess";
 import { getValidPlanningCenterAccessToken } from "../lib/planningCenter";
-import { sendSms, isSmsConfigured, getEstimatedSmsPrice, countSmsSegments } from "../lib/sms";
-import { sendIndividualEmails } from "../lib/email";
+import { isSmsConfigured, getEstimatedSmsPrice, countSmsSegments } from "../lib/sms";
+import { resumeBroadcasts, runBroadcast, stopBroadcast } from "../lib/broadcastSender";
+import { isAuthorizedWorkerCall } from "../lib/scheduledJobs";
 import {
   PEOPLE_BASE,
   type JsonApiResource,
@@ -40,16 +41,12 @@ const GROUPS_BASE = "https://api.planningcenteronline.com/groups/v2";
 const PEOPLE_BATCH_SIZE = 15;
 const PEOPLE_BATCH_DELAY_MS = 2_000;
 
-// Twilio throttles a single sender -- especially a long-code number that
-// hasn't completed A2P 10DLC registration -- to roughly 1 message/sec.
-// Sending sequentially with this delay between messages is simple and safe;
-// revisit once the account's actual registered throughput tier is known.
-const SMS_SEND_DELAY_MS = 350;
-
-// A send runs inside one web request, about half a second per text, and some
-// Planning Center lists hold 25,000+ people. This keeps a list send to a few
-// minutes and stops a mis-click from texting the whole church.
-export const MAX_LIST_PEOPLE = 500;
+// Andrew, 2026-12-16: 5,000 people is the everyday limit; up to 10,000 for
+// big events like Christmas and Easter, which takes an extra confirmation.
+// Some Planning Center lists hold 25,000+ people, so there is still a ceiling.
+export const STANDARD_RECIPIENTS = 5_000;
+export const MAX_RECIPIENTS = 10_000;
+const LIST_PAGE_CONCURRENCY = 4;
 
 type Channel = "sms" | "email";
 type SourceType = "pco_group" | "pco_list" | "csv";
@@ -70,26 +67,6 @@ function parseJsonArray(raw: string | null | undefined): string[] {
   }
 }
 
-type BroadcastRecipientResult = { name: string; contact: string; status: "sent" | "failed" | "skipped"; error?: string };
-
-function parseJsonRecipients(raw: string | null | undefined): BroadcastRecipientResult[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((value): value is Record<string, unknown> => typeof value === "object" && value !== null)
-      .map((value) => ({
-        name: text(value.name),
-        contact: text(value.contact),
-        status: value.status === "sent" || value.status === "failed" || value.status === "skipped" ? value.status : "failed",
-        error: typeof value.error === "string" ? value.error : undefined,
-      }));
-  } catch {
-    return [];
-  }
-}
-
 function toBroadcastJson(row: GroupBroadcast) {
   return {
     id: row.id,
@@ -102,7 +79,10 @@ function toBroadcastJson(row: GroupBroadcast) {
     recipientCount: row.recipientCount,
     successCount: row.successCount,
     failureCount: row.failureCount,
-    recipients: parseJsonRecipients(row.recipients),
+    skippedCount: row.skippedCount,
+    status: row.status,
+    statusDetail: row.statusDetail,
+    finishedAt: row.finishedAt,
     estimatedCostUsd: row.estimatedCostUsd,
     sentByUserId: row.sentByUserId,
     sentAt: row.sentAt,
@@ -235,7 +215,7 @@ async function fetchContactsByPersonId(ids: string[], accessToken: string): Prom
 
 function tooManyPeopleError(count: number): Error {
   const error = new Error(
-    `That selection has ${count.toLocaleString("en-US")} people. Lists are limited to ${MAX_LIST_PEOPLE} people per send, so pick a smaller list or narrow it in Planning Center.`,
+    `That selection has ${count.toLocaleString("en-US")} people. Lists are limited to ${MAX_RECIPIENTS.toLocaleString("en-US")} people per send, so pick a smaller list or narrow it in Planning Center.`,
   ) as Error & { status?: number };
   error.status = 400;
   return error;
@@ -254,19 +234,36 @@ export async function resolveRecipientsFromLists(listIds: string[], accessToken:
   const people = new Map<string, JsonApiResource>();
   const contacts = new Map<string, JsonApiResource>();
   for (const listId of listIds) {
-    const visited = new Set<string>();
-    let next: string | null = `${PEOPLE_BASE}/lists/${encodeURIComponent(listId)}/people?per_page=100&include=emails,phone_numbers`;
-    while (next && !visited.has(next)) {
-      visited.add(next);
-      const page = await planningCenterRequest(next, accessToken);
-      // Stop on the first page of an oversized list rather than paging
-      // through thousands of people to find out.
-      const total = Number(page.meta?.total_count);
-      if (Number.isFinite(total) && total > MAX_LIST_PEOPLE) throw tooManyPeopleError(total);
+    const listUrl = `${PEOPLE_BASE}/lists/${encodeURIComponent(listId)}/people?per_page=100&include=emails,phone_numbers`;
+    const addPage = (page: any) => {
       for (const person of (Array.isArray(page.data) ? page.data : []) as JsonApiResource[]) people.set(person.id, person);
       for (const item of (Array.isArray(page.included) ? page.included : []) as JsonApiResource[]) contacts.set(`${item.type}:${item.id}`, item);
-      if (people.size > MAX_LIST_PEOPLE) throw tooManyPeopleError(people.size);
-      next = typeof page.links?.next === "string" && page.links.next ? page.links.next : null;
+      if (people.size > MAX_RECIPIENTS) throw tooManyPeopleError(people.size);
+    };
+    const first = await planningCenterRequest(listUrl, accessToken);
+    // Refuse an oversized list on its first page rather than paging through
+    // thousands of people to find out.
+    const total = Number(first.meta?.total_count);
+    if (Number.isFinite(total) && total > MAX_RECIPIENTS) throw tooManyPeopleError(total);
+    addPage(first);
+    if (Number.isFinite(total)) {
+      // The total is known, so read the remaining pages a few at a time.
+      const offsets: number[] = [];
+      for (let offset = 100; offset < total; offset += 100) offsets.push(offset);
+      await Promise.all(Array.from({ length: LIST_PAGE_CONCURRENCY }, async () => {
+        for (let offset = offsets.shift(); offset !== undefined; offset = offsets.shift()) {
+          addPage(await planningCenterRequest(`${listUrl}&offset=${offset}`, accessToken));
+        }
+      }));
+    } else {
+      const visited = new Set<string>();
+      let next = nextLink(first);
+      while (next && !visited.has(next)) {
+        visited.add(next);
+        const page = await planningCenterRequest(next, accessToken);
+        addPage(page);
+        next = nextLink(page);
+      }
     }
   }
 
@@ -288,9 +285,20 @@ export async function resolveRecipientsFromLists(listIds: string[], accessToken:
     }
     results.push(toRawRecipient(id, person.attributes ?? {}, own));
   }
+  if (missingContacts.length > MAX_INDIVIDUAL_LOOKUPS) {
+    throw new Error("Planning Center didn't return contact details for this list. Please try again shortly.");
+  }
   if (missingContacts.length) results.push(...await fetchContactsByPersonId(missingContacts, accessToken));
   return results;
 }
+
+function nextLink(page: any): string | null {
+  return typeof page.links?.next === "string" && page.links.next ? page.links.next : null;
+}
+
+// One-at-a-time lookups run at about 7 a second; past this it would take
+// minutes and means something is wrong with the list response itself.
+const MAX_INDIVIDUAL_LOOKUPS = 500;
 
 // Ids in a to-many relationship, or null when the response doesn't include it.
 function relatedIds(resource: JsonApiResource, name: string): string[] | null {
@@ -335,7 +343,8 @@ router.get("/sources", requireToolAccess("messaging"), async (req, res) => {
         };
       }),
       listsError,
-      maxListPeople: MAX_LIST_PEOPLE,
+      maxPeople: MAX_RECIPIENTS,
+      standardPeople: STANDARD_RECIPIENTS,
       smsConfigured: isSmsConfigured(),
     });
   } catch (error) {
@@ -404,6 +413,10 @@ router.post("/send", requireToolAccess("messaging"), async (req, res) => {
 
     const resolved = dedupeByContact(normalizeRawRecipients(raw, channel));
     const validRecipients = resolved.filter((recipient) => recipient.valid);
+    if (validRecipients.length > MAX_RECIPIENTS) {
+      res.status(400).json({ error: `That would go to ${validRecipients.length.toLocaleString("en-US")} people. The limit is ${MAX_RECIPIENTS.toLocaleString("en-US")} per send.` });
+      return;
+    }
 
     if (dryRun) {
       let cost: { segments: number; pricePerSegment: number; currency: string; estimatedTotal: number } | null = null;
@@ -423,7 +436,8 @@ router.post("/send", requireToolAccess("messaging"), async (req, res) => {
         recipientCount: resolved.length,
         validCount: validRecipients.length,
         invalidCount: resolved.length - validRecipients.length,
-        recipients: resolved,
+        // Only the ones that need attention; a big list would be a megabyte.
+        recipients: resolved.filter((recipient) => !recipient.valid).slice(0, 200),
         cost,
       });
       return;
@@ -433,6 +447,10 @@ router.post("/send", requireToolAccess("messaging"), async (req, res) => {
       res.status(400).json({ error: `None of the resolved recipients had a usable ${channel === "sms" ? "phone number" : "email address"}.` });
       return;
     }
+    if (validRecipients.length > STANDARD_RECIPIENTS && req.body?.confirmLarge !== true) {
+      res.status(400).json({ error: `This would go to ${validRecipients.length.toLocaleString("en-US")} people. Confirm the big-event send first.` });
+      return;
+    }
     if (channel === "sms" && !isSmsConfigured()) {
       res.status(409).json({
         error: "Twilio is not configured yet -- set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and a sender (TWILIO_MESSAGING_SERVICE_SID or TWILIO_FROM_NUMBER) as Worker secrets first.",
@@ -440,57 +458,96 @@ router.post("/send", requireToolAccess("messaging"), async (req, res) => {
       return;
     }
 
-    const results: BroadcastRecipientResult[] = resolved
-      .filter((recipient) => !recipient.valid)
-      .map((recipient) => ({ name: recipient.name, contact: recipient.contact, status: "skipped", error: recipient.reason }));
-
     let estimatedCostUsd: string | null = null;
     if (channel === "sms") {
       const price = await getEstimatedSmsPrice();
-      if (price) {
-        const segments = countSmsSegments(message);
-        estimatedCostUsd = (segments * validRecipients.length * price.pricePerSegment).toFixed(4);
-      }
-      // Sequential, not parallel: see SMS_SEND_DELAY_MS's comment above.
-      for (const recipient of validRecipients) {
-        const outcome = await sendSms({ to: recipient.contact, body: message });
-        results.push({ name: recipient.name, contact: recipient.contact, status: outcome.sent ? "sent" : "failed", error: outcome.error });
-        await new Promise((resolve) => setTimeout(resolve, SMS_SEND_DELAY_MS));
-      }
-    } else {
-      // One email per person, so nobody sees anyone else's address.
-      const outcomes = await sendIndividualEmails({
-        to: validRecipients.map((recipient) => recipient.contact),
-        subject,
-        html: message.replace(/\n/g, "<br>"),
-      });
-      validRecipients.forEach((recipient, index) => {
-        const outcome = outcomes[index];
-        results.push({ name: recipient.name, contact: recipient.contact, status: outcome.sent ? "sent" : "failed", error: outcome.error });
-      });
+      if (price) estimatedCostUsd = (countSmsSegments(message) * validRecipients.length * price.pricePerSegment).toFixed(4);
     }
 
-    const successCount = results.filter((result) => result.status === "sent").length;
-    const failureCount = results.filter((result) => result.status === "failed").length;
-
-    const [row] = await db.insert(groupBroadcastsTable).values({
-      name: text(req.body?.name),
-      channel,
-      subject: channel === "email" ? subject : null,
-      message,
-      sourceType,
-      sourceGroupIds: JSON.stringify(sourceGroupIds),
-      recipientCount: results.length,
-      successCount,
-      failureCount,
-      recipients: JSON.stringify(results),
-      estimatedCostUsd,
-      sentByUserId: res.locals.dbUser.id,
-    }).returning();
-
-    res.json(toBroadcastJson(row));
+    // Queue everyone in one transaction, then send in the background.
+    const row = await db.transaction(async (tx) => {
+      const [broadcast] = await tx.insert(groupBroadcastsTable).values({
+        name: text(req.body?.name),
+        channel,
+        subject: channel === "email" ? subject : null,
+        message,
+        sourceType,
+        sourceGroupIds: JSON.stringify(sourceGroupIds),
+        recipientCount: resolved.length,
+        skippedCount: resolved.length - validRecipients.length,
+        status: "sending",
+        estimatedCostUsd,
+        sentByUserId: res.locals.dbUser.id,
+      }).returning();
+      for (let start = 0; start < resolved.length; start += 1_000) {
+        await tx.insert(groupBroadcastRecipientsTable).values(resolved.slice(start, start + 1_000).map((recipient) => ({
+          broadcastId: broadcast.id,
+          name: recipient.name,
+          contact: recipient.contact,
+          status: recipient.valid ? "pending" : "skipped",
+          error: recipient.reason ?? null,
+        })));
+      }
+      return broadcast;
+    });
+    void runBroadcast(row.id);
+    res.status(202).json(toBroadcastJson(row));
   } catch (error) {
     sendError(req, res, error, "Failed to send group broadcast");
+  }
+});
+
+// Called by the Worker's 15-minute tick while a send is unfinished. Stays
+// open while it runs (up to 13 minutes) so the container isn't put to sleep.
+router.post("/resume", async (req, res) => {
+  if (!isAuthorizedWorkerCall(req)) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([resumeBroadcasts(), new Promise((resolve) => { timer = setTimeout(resolve, 13 * 60_000); })]);
+    res.json({ ok: true });
+  } catch (error) {
+    sendError(req, res, error, "Failed to resume broadcasts");
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+router.post("/:id/stop", requireToolAccess("messaging"), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || !(await stopBroadcast(id, "Stopped by an admin"))) {
+      res.status(409).json({ error: "That send has already finished." });
+      return;
+    }
+    res.json({ stopped: true });
+  } catch (error) {
+    sendError(req, res, error, "Failed to stop the send");
+  }
+});
+
+// Who a send went to, problems first.
+router.get("/:id/recipients", requireToolAccess("messaging"), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) {
+      res.status(400).json({ error: "Invalid send." });
+      return;
+    }
+    const rows = await db.select({
+      name: groupBroadcastRecipientsTable.name,
+      contact: groupBroadcastRecipientsTable.contact,
+      status: groupBroadcastRecipientsTable.status,
+      error: groupBroadcastRecipientsTable.error,
+    }).from(groupBroadcastRecipientsTable)
+      .where(eq(groupBroadcastRecipientsTable.broadcastId, id))
+      .orderBy(sql`CASE ${groupBroadcastRecipientsTable.status} WHEN 'failed' THEN 0 WHEN 'skipped' THEN 1 ELSE 2 END`, groupBroadcastRecipientsTable.id)
+      .limit(500);
+    res.json(rows);
+  } catch (error) {
+    sendError(req, res, error, "Failed to load recipients");
   }
 });
 

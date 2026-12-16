@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MAX_LIST_PEOPLE, resolveRecipientsFromGroups, resolveRecipientsFromLists } from "./groupBroadcasts";
+import { MAX_RECIPIENTS, resolveRecipientsFromGroups, resolveRecipientsFromLists } from "./groupBroadcasts";
 
 // Audit finding 1.10 (AUDIT_LOG.md Phase 1): resolveRecipientsFromGroups()
 // used to swallow every per-person lookup failure -- including an
@@ -122,7 +122,7 @@ test("lists: pages through members, matches contacts to the right person, and de
           { type: "Email", id: "e1", attributes: { address: "ann@example.com" } },
         ],
         links: { next: "https://api.planningcenteronline.com/people/v2/lists/A/people?offset=100" },
-        meta: { total_count: 2 },
+        meta: { total_count: 101 },
       });
     }
     if (url.includes("offset=100")) return json({ data: [listPerson("2", "Bo", [], [])], included: [], links: {} });
@@ -160,7 +160,7 @@ test("lists: an oversized list is refused after one request", async () => {
   };
   await assert.rejects(() => resolveRecipientsFromLists(["A"], "token"), (err: unknown) => {
     assert.equal((err as { status?: number }).status, 400);
-    assert.match((err as Error).message, new RegExp(String(MAX_LIST_PEOPLE)));
+    assert.match((err as Error).message, new RegExp(MAX_RECIPIENTS.toLocaleString("en-US")));
     return true;
   });
   assert.equal(calls, 1);

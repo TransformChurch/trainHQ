@@ -30,6 +30,8 @@ export interface SendSmsResult {
   // callers can tell the difference and surface something useful per
   // recipient rather than a generic failure.
   error?: string;
+  // Twilio refused the request with a 429, so it's safe to try again.
+  rateLimited?: boolean;
 }
 
 export function isSmsConfigured(): boolean {
@@ -141,7 +143,7 @@ export async function sendSms({ to, body }: SendSmsInput): Promise<SendSmsResult
     const payload = await response.json().catch(() => null) as { sid?: string; message?: string; code?: number } | null;
     if (!response.ok) {
       const detail = payload?.message ? `Twilio ${payload.code ?? response.status}: ${payload.message}` : `Twilio returned ${response.status}`;
-      return { sent: false, error: detail };
+      return { sent: false, error: detail, rateLimited: response.status === 429 };
     }
     return { sent: true, sid: payload?.sid };
   } catch (err) {

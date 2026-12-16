@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Loader2, Mail, MessageSquare, Send } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Loader2, Mail, MessageSquare, Send, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -18,7 +18,8 @@ type BroadcastSources = {
   groupsError?: string;
   lists: BroadcastListOption[];
   listsError?: string;
-  maxListPeople: number;
+  maxPeople: number;
+  standardPeople: number;
   smsConfigured: boolean;
 };
 type BroadcastCsvRow = { name: string; phone: string; email: string };
@@ -31,7 +32,7 @@ type BroadcastPreview = {
   recipients: BroadcastRecipientPreview[];
   cost: BroadcastCostEstimate | null;
 };
-type BroadcastRecipientResult = { name: string; contact: string; status: "sent" | "failed" | "skipped"; error?: string };
+type BroadcastRecipientResult = { name: string; contact: string; status: "pending" | "sending" | "sent" | "failed" | "skipped"; error: string | null };
 type GroupBroadcast = {
   id: number;
   name: string;
@@ -43,7 +44,9 @@ type GroupBroadcast = {
   recipientCount: number;
   successCount: number;
   failureCount: number;
-  recipients: BroadcastRecipientResult[];
+  skippedCount: number;
+  status: "sending" | "done" | "stopped";
+  statusDetail: string | null;
   estimatedCostUsd: string | null;
   sentByUserId: string;
   sentAt: string;
@@ -90,6 +93,9 @@ export default function Messaging() {
   const [broadcastSending, setBroadcastSending] = useState(false);
   const [broadcastHistory, setBroadcastHistory] = useState<GroupBroadcast[]>([]);
   const [broadcastHistoryLoading, setBroadcastHistoryLoading] = useState(false);
+  const [broadcastConfirmLarge, setBroadcastConfirmLarge] = useState(false);
+  const [expandedRecipients, setExpandedRecipients] = useState<BroadcastRecipientResult[] | null>(null);
+  const expandedIdRef = useRef<number | null>(null);
   const [expandedBroadcastId, setExpandedBroadcastId] = useState<number | null>(null);
 
   const reconnectUrl = (() => {
@@ -127,6 +133,50 @@ export default function Messaging() {
     loadBroadcastHistory();
   }, []);
 
+  // Live progress while anything is still sending.
+  const isSending = broadcastHistory.some((broadcast) => broadcast.status === "sending");
+  useEffect(() => {
+    if (!isSending) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const response = await api("/api/group-broadcasts/history");
+        setBroadcastHistory(await response.json() as GroupBroadcast[]);
+      } catch {
+        // A missed refresh is fine; the next one catches up.
+      }
+    }, 3_000);
+    return () => window.clearInterval(timer);
+  }, [isSending]);
+
+  // A new preview means a new audience, so the big-event tick starts over.
+  useEffect(() => setBroadcastConfirmLarge(false), [broadcastPreview]);
+
+  const toggleBroadcastDetails = async (id: number) => {
+    const next = expandedIdRef.current === id ? null : id;
+    expandedIdRef.current = next;
+    setExpandedBroadcastId(next);
+    setExpandedRecipients(null);
+    if (next === null) return;
+    try {
+      const response = await api(`/api/group-broadcasts/${id}/recipients`);
+      const rows = await response.json() as BroadcastRecipientResult[];
+      if (expandedIdRef.current === id) setExpandedRecipients(rows);
+    } catch (error) {
+      toast({ title: "Could not load recipients", description: error instanceof Error ? error.message : "Request failed.", variant: "destructive" });
+    }
+  };
+
+  const stopBroadcast = async (broadcast: GroupBroadcast) => {
+    if (!window.confirm("Stop this send? Anyone not messaged yet won't be. Messages already sent can't be recalled.")) return;
+    try {
+      await api(`/api/group-broadcasts/${broadcast.id}/stop`, { method: "POST" });
+      toast({ title: "Send stopped" });
+    } catch (error) {
+      toast({ title: "Could not stop the send", description: error instanceof Error ? error.message : "Request failed.", variant: "destructive" });
+    }
+    await loadBroadcastHistory();
+  };
+
   const toggleBroadcastGroup = (id: string, checked: boolean) => {
     setBroadcastGroupIds((current) => (checked ? [...current, id] : current.filter((value) => value !== id)));
     setBroadcastPreview(null); // stale once the selection changes
@@ -150,6 +200,7 @@ export default function Messaging() {
   // A list's name doesn't show who is on it, so a list send always has to be
   // previewed first.
   const needsListPreview = broadcastSourceType === "pco_list" && !broadcastPreview;
+  const isLargeSend = Boolean(broadcastPreview && broadcastSources && broadcastPreview.validCount > broadcastSources.standardPeople);
 
   // Tolerant of either column order and of a name/phone/email CSV in any
   // arrangement: whichever cell looks like an email wins that slot, whichever
@@ -230,7 +281,7 @@ export default function Messaging() {
     const costNote = broadcastChannel === "sms" && broadcastPreview?.cost
       ? ` (est. $${broadcastPreview.cost.estimatedTotal.toFixed(2)})`
       : "";
-    const recipientNote = broadcastPreview ? broadcastPreview.validCount : "the selected";
+    const recipientNote = broadcastPreview ? broadcastPreview.validCount.toLocaleString() : "the selected";
     if (!window.confirm(`Send this ${broadcastChannel === "sms" ? "text" : "email"} to ${recipientNote} recipient(s)${costNote}? This can't be undone.`)) return;
     setBroadcastSending(true);
     try {
@@ -241,6 +292,7 @@ export default function Messaging() {
           channel: broadcastChannel,
           subject: broadcastChannel === "email" ? broadcastSubject.trim() : undefined,
           message: broadcastMessage.trim(),
+          confirmLarge: isLargeSend && broadcastConfirmLarge,
           sourceType: broadcastSourceType,
           groupIds: broadcastSourceType === "pco_group" ? broadcastGroupIds : undefined,
           listIds: broadcastSourceType === "pco_list" ? broadcastListIds : undefined,
@@ -248,7 +300,10 @@ export default function Messaging() {
         }),
       });
       const broadcast = await response.json() as GroupBroadcast;
-      toast({ title: `${broadcastChannel === "sms" ? "Text" : "Email"} sent`, description: `${broadcast.successCount} of ${broadcast.recipientCount} delivered.` });
+      toast({
+        title: `Sending ${broadcastChannel === "sms" ? "text" : "email"}`,
+        description: `Going out to ${(broadcast.recipientCount - broadcast.skippedCount).toLocaleString()} people. Progress is under Recent sends, and you can leave this page.`,
+      });
       setBroadcastName("");
       setBroadcastSubject("");
       setBroadcastMessage("");
@@ -437,7 +492,7 @@ export default function Messaging() {
                     />
                     <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border p-2">
                       {visibleLists.map((list) => {
-                        const tooBig = list.totalPeople !== null && list.totalPeople > broadcastSources.maxListPeople;
+                        const tooBig = list.totalPeople !== null && list.totalPeople > broadcastSources.maxPeople;
                         const checked = broadcastListIds.includes(list.id);
                         return (
                           <label
@@ -465,7 +520,8 @@ export default function Messaging() {
                       <p className="text-xs text-muted-foreground">Selected: {selectedLists.map((list) => list.name).join(", ")}</p>
                     )}
                     <p className="text-xs text-muted-foreground">
-                      Up to {broadcastSources.maxListPeople} people per send. Members are read from Planning Center when you preview and again when you send.
+                      Up to {broadcastSources.standardPeople.toLocaleString()} people per send, or {broadcastSources.maxPeople.toLocaleString()} for
+                      a big event. Members are read from Planning Center when you preview and again when you send.
                     </p>
                   </>
                 )}
@@ -499,8 +555,8 @@ export default function Messaging() {
             </Button>
             {broadcastPreview && (
               <span className="text-sm text-muted-foreground">
-                {broadcastPreview.validCount} will receive this
-                {broadcastPreview.invalidCount ? `, ${broadcastPreview.invalidCount} skipped (no usable ${broadcastChannel === "sms" ? "phone number" : "email address"})` : ""}.
+                {broadcastPreview.validCount.toLocaleString()} will receive this
+                {broadcastPreview.invalidCount ? `, ${broadcastPreview.invalidCount.toLocaleString()} skipped (no usable ${broadcastChannel === "sms" ? "phone number" : "email address"})` : ""}.
                 {broadcastChannel === "sms" && broadcastPreview.cost && (
                   <> Estimated cost: ~${broadcastPreview.cost.estimatedTotal.toFixed(2)} {broadcastPreview.cost.currency}
                     {" "}({broadcastPreview.cost.segments} segment{broadcastPreview.cost.segments === 1 ? "" : "s"} ×{" "}
@@ -525,6 +581,18 @@ export default function Messaging() {
             </div>
           )}
 
+          {isLargeSend && broadcastPreview && (
+            <label className="flex max-w-lg items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-input"
+                checked={broadcastConfirmLarge}
+                onChange={(event) => setBroadcastConfirmLarge(event.target.checked)}
+              />
+              <span>This is a big-event send. I mean to message all {broadcastPreview.validCount.toLocaleString()} people.</span>
+            </label>
+          )}
+
           <div>
             <Button
               onClick={sendBroadcast}
@@ -533,11 +601,12 @@ export default function Messaging() {
                 !broadcastMessage.trim() ||
                 (broadcastChannel === "email" && !broadcastSubject.trim()) ||
                 !hasRecipientSource ||
-                needsListPreview
+                needsListPreview ||
+                (isLargeSend && !broadcastConfirmLarge)
               }
             >
               {broadcastSending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}
-              Send{broadcastPreview ? ` to ${broadcastPreview.validCount}` : ""}
+              Send{broadcastPreview ? ` to ${broadcastPreview.validCount.toLocaleString()}` : ""}
             </Button>
             {hasRecipientSource && needsListPreview && (
               <p className="mt-2 text-xs text-muted-foreground">Preview recipients before sending to a list.</p>
@@ -552,7 +621,9 @@ export default function Messaging() {
             )}
             <div className="mt-2 divide-y rounded-lg border">
               {broadcastHistory.map((broadcast) => {
-                const skippedCount = broadcast.recipientCount - broadcast.successCount - broadcast.failureCount;
+                const total = broadcast.recipientCount - broadcast.skippedCount;
+                const finished = broadcast.successCount + broadcast.failureCount;
+                const percent = total > 0 ? Math.round((finished / total) * 100) : 0;
                 return (
                   <div key={broadcast.id} className="p-3">
                     <div className="flex items-center justify-between gap-4">
@@ -564,27 +635,53 @@ export default function Messaging() {
                           {broadcast.name || broadcast.subject || broadcast.message.slice(0, 60)}
                         </p>
                         <p className="text-xs text-muted-foreground">
-                          {new Date(broadcast.sentAt).toLocaleString()} · {broadcast.successCount} sent
-                          {broadcast.failureCount ? `, ${broadcast.failureCount} failed` : ""}
-                          {skippedCount > 0 ? `, ${skippedCount} skipped` : ""} of {broadcast.recipientCount}
+                          {new Date(broadcast.sentAt).toLocaleString()} · {broadcast.successCount.toLocaleString()} sent
+                          {broadcast.failureCount ? `, ${broadcast.failureCount.toLocaleString()} failed` : ""}
+                          {broadcast.skippedCount > 0 ? `, ${broadcast.skippedCount.toLocaleString()} skipped` : ""} of{" "}
+                          {broadcast.recipientCount.toLocaleString()}
                           {broadcast.estimatedCostUsd ? ` · est. $${Number(broadcast.estimatedCostUsd).toFixed(2)}` : ""}
                         </p>
                       </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setExpandedBroadcastId((current) => (current === broadcast.id ? null : broadcast.id))}
-                      >
-                        {expandedBroadcastId === broadcast.id ? "Hide" : "Details"}
-                      </Button>
+                      <div className="flex shrink-0 gap-2">
+                        {broadcast.status === "sending" && (
+                          <Button size="sm" variant="destructive" onClick={() => stopBroadcast(broadcast)}>
+                            <Square className="mr-1 h-3 w-3" /> Stop
+                          </Button>
+                        )}
+                        <Button size="sm" variant="outline" onClick={() => toggleBroadcastDetails(broadcast.id)}>
+                          {expandedBroadcastId === broadcast.id ? "Hide" : "Details"}
+                        </Button>
+                      </div>
                     </div>
+                    {broadcast.status === "sending" && (
+                      <div className="mt-2">
+                        <div
+                          className="h-2 overflow-hidden rounded bg-muted"
+                          role="progressbar"
+                          aria-label="Send progress"
+                          aria-valuenow={percent}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                        >
+                          <div className="h-full bg-primary transition-all" style={{ width: `${percent}%` }} />
+                        </div>
+                        <p className="mt-1 text-xs text-muted-foreground">Sending: {finished.toLocaleString()} of {total.toLocaleString()} ({percent}%)</p>
+                      </div>
+                    )}
+                    {broadcast.status === "stopped" && (
+                      <p className="mt-2 text-xs text-destructive">{broadcast.statusDetail || "Stopped"}</p>
+                    )}
                     {expandedBroadcastId === broadcast.id && (
                       <div className="mt-3 space-y-2">
                         {broadcast.subject && <p className="text-sm font-medium">{broadcast.subject}</p>}
                         <p className="whitespace-pre-wrap rounded-md bg-muted/40 p-2 text-sm">{broadcast.message}</p>
                         <div className="max-h-48 space-y-1 overflow-y-auto rounded-md border p-2 text-xs">
-                          {broadcast.recipients.map((recipient, index) => (
-                            <p key={index} className={recipient.status === "sent" ? "text-foreground" : "text-destructive"}>
+                          {!expandedRecipients && <p className="text-muted-foreground">Loading…</p>}
+                          {expandedRecipients && broadcast.recipientCount > expandedRecipients.length && (
+                            <p className="text-muted-foreground">Showing {expandedRecipients.length} of {broadcast.recipientCount.toLocaleString()}, problems first.</p>
+                          )}
+                          {expandedRecipients?.map((recipient, index) => (
+                            <p key={index} className={recipient.status === "failed" || recipient.status === "skipped" ? "text-destructive" : "text-foreground"}>
                               {recipient.name || "(no name)"} -- {recipient.contact || "—"}: {recipient.status}
                               {recipient.error ? ` (${recipient.error})` : ""}
                             </p>
