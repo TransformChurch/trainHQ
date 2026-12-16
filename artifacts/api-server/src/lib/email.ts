@@ -131,6 +131,47 @@ export function emailButton(label: string, href: string): string {
   return `<p style="margin:20px 0;"><a href="${escapeHtml(href)}" style="display:inline-block;padding:12px 22px;background:${BRAND_BLACK};color:#ffffff;text-decoration:none;font-weight:bold;border-radius:10px;">${escapeHtml(label)}</a></p>`;
 }
 
+// Resend's batch endpoint takes at most this many emails per call.
+export const EMAIL_BATCH_SIZE = 100;
+
+// Sends the same message to many people as separate emails, one address per
+// email, so recipients never see each other's addresses (a single email with
+// everyone in `to` exposes the whole list, and Resend caps that at 50).
+// Returns one result per address, in order. A batch Resend rejects marks only
+// that batch's addresses as failed.
+export async function sendIndividualEmails(
+  { to, subject, html }: { to: string[]; subject: string; html: string },
+): Promise<SendEmailResult[]> {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) return to.map(() => ({ sent: false, error: "RESEND_API_KEY is not configured" }));
+  const from = resolveFromHeader();
+  if (!from) return to.map(() => ({ sent: false, error: "EMAIL_FROM is set but is not a valid sender." }));
+
+  const brandedHtml = brandEmailHtml(html);
+  const results: SendEmailResult[] = [];
+  for (let start = 0; start < to.length; start += EMAIL_BATCH_SIZE) {
+    const batch = to.slice(start, start + EMAIL_BATCH_SIZE);
+    let result: SendEmailResult;
+    try {
+      const response = await fetch("https://api.resend.com/emails/batch", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify(batch.map((address) => ({ from, to: [address], subject, html: brandedHtml }))),
+      });
+      if (response.ok) {
+        result = { sent: true };
+      } else {
+        const body = await response.text().catch(() => "");
+        result = { sent: false, error: `Resend returned ${response.status}: ${body.slice(0, 500)} (sent from: ${from})` };
+      }
+    } catch (err) {
+      result = { sent: false, error: err instanceof Error ? err.message : String(err) };
+    }
+    results.push(...batch.map(() => result));
+  }
+  return results;
+}
+
 export async function sendEmail({ to, subject, html, attachments }: SendEmailInput): Promise<SendEmailResult> {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) return { sent: false, error: "RESEND_API_KEY is not configured" };

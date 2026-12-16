@@ -11,7 +11,16 @@ import { useToast } from "@/hooks/use-toast";
 const BASE = import.meta.env.VITE_API_URL?.replace(/\/$/, "") ?? import.meta.env.BASE_URL.replace(/\/$/, "");
 
 type BroadcastGroupOption = { id: string; name: string };
-type BroadcastSources = { groups: BroadcastGroupOption[]; groupsError?: string; smsConfigured: boolean };
+type BroadcastListOption = { id: string; name: string; totalPeople: number | null; refreshedAt: string | null };
+type BroadcastSourceType = "pco_group" | "pco_list" | "csv";
+type BroadcastSources = {
+  groups: BroadcastGroupOption[];
+  groupsError?: string;
+  lists: BroadcastListOption[];
+  listsError?: string;
+  maxListPeople: number;
+  smsConfigured: boolean;
+};
 type BroadcastCsvRow = { name: string; phone: string; email: string };
 type BroadcastRecipientPreview = { name: string; contact: string; valid: boolean; reason?: string };
 type BroadcastCostEstimate = { segments: number; pricePerSegment: number; currency: string; estimatedTotal: number };
@@ -29,7 +38,7 @@ type GroupBroadcast = {
   channel: "sms" | "email";
   subject: string | null;
   message: string;
-  sourceType: "pco_group" | "csv";
+  sourceType: BroadcastSourceType;
   sourceGroupIds: string[];
   recipientCount: number;
   successCount: number;
@@ -67,8 +76,10 @@ export default function Messaging() {
   const [broadcastSourcesLoading, setBroadcastSourcesLoading] = useState(false);
   const [broadcastSourcesError, setBroadcastSourcesError] = useState("");
   const [broadcastChannel, setBroadcastChannel] = useState<"sms" | "email">("sms");
-  const [broadcastSourceType, setBroadcastSourceType] = useState<"pco_group" | "csv">("pco_group");
+  const [broadcastSourceType, setBroadcastSourceType] = useState<BroadcastSourceType>("pco_group");
   const [broadcastGroupIds, setBroadcastGroupIds] = useState<string[]>([]);
+  const [broadcastListIds, setBroadcastListIds] = useState<string[]>([]);
+  const [broadcastListSearch, setBroadcastListSearch] = useState("");
   const [broadcastCsvRows, setBroadcastCsvRows] = useState<BroadcastCsvRow[]>([]);
   const [broadcastCsvFileName, setBroadcastCsvFileName] = useState("");
   const [broadcastName, setBroadcastName] = useState("");
@@ -93,7 +104,7 @@ export default function Messaging() {
       const response = await api("/api/group-broadcasts/sources");
       setBroadcastSources(await response.json() as BroadcastSources);
     } catch (error) {
-      setBroadcastSourcesError(error instanceof Error ? error.message : "Could not load Planning Center groups.");
+      setBroadcastSourcesError(error instanceof Error ? error.message : "Could not load Planning Center groups and lists.");
     } finally {
       setBroadcastSourcesLoading(false);
     }
@@ -120,6 +131,25 @@ export default function Messaging() {
     setBroadcastGroupIds((current) => (checked ? [...current, id] : current.filter((value) => value !== id)));
     setBroadcastPreview(null); // stale once the selection changes
   };
+
+  const toggleBroadcastList = (id: string, checked: boolean) => {
+    setBroadcastListIds((current) => (checked ? [...current, id] : current.filter((value) => value !== id)));
+    setBroadcastPreview(null); // stale once the selection changes
+  };
+
+  const listSearch = broadcastListSearch.trim().toLowerCase();
+  const visibleLists = (broadcastSources?.lists ?? []).filter((list) => list.name.toLowerCase().includes(listSearch));
+  const selectedLists = (broadcastSources?.lists ?? []).filter((list) => broadcastListIds.includes(list.id));
+
+  const hasRecipientSource = broadcastSourceType === "pco_group"
+    ? broadcastGroupIds.length > 0
+    : broadcastSourceType === "pco_list" ? broadcastListIds.length > 0 : broadcastCsvRows.length > 0;
+  const missingSourceMessage = broadcastSourceType === "pco_group"
+    ? "Select at least one group first"
+    : broadcastSourceType === "pco_list" ? "Select at least one list first" : "Upload a CSV first";
+  // A list's name doesn't show who is on it, so a list send always has to be
+  // previewed first.
+  const needsListPreview = broadcastSourceType === "pco_list" && !broadcastPreview;
 
   // Tolerant of either column order and of a name/phone/email CSV in any
   // arrangement: whichever cell looks like an email wins that slot, whichever
@@ -154,12 +184,8 @@ export default function Messaging() {
   };
 
   const previewBroadcastRecipients = async () => {
-    if (broadcastSourceType === "pco_group" && !broadcastGroupIds.length) {
-      toast({ title: "Select at least one group first", variant: "destructive" });
-      return;
-    }
-    if (broadcastSourceType === "csv" && !broadcastCsvRows.length) {
-      toast({ title: "Upload a CSV first", variant: "destructive" });
+    if (!hasRecipientSource) {
+      toast({ title: missingSourceMessage, variant: "destructive" });
       return;
     }
     setBroadcastPreviewing(true);
@@ -171,6 +197,7 @@ export default function Messaging() {
           message: broadcastMessage,
           sourceType: broadcastSourceType,
           groupIds: broadcastSourceType === "pco_group" ? broadcastGroupIds : undefined,
+          listIds: broadcastSourceType === "pco_list" ? broadcastListIds : undefined,
           recipients: broadcastSourceType === "csv" ? broadcastCsvRows : undefined,
           dryRun: true,
         }),
@@ -192,9 +219,12 @@ export default function Messaging() {
       toast({ title: "Write a subject line first", variant: "destructive" });
       return;
     }
-    const hasRecipientSource = broadcastSourceType === "pco_group" ? broadcastGroupIds.length > 0 : broadcastCsvRows.length > 0;
     if (!hasRecipientSource) {
-      toast({ title: broadcastSourceType === "pco_group" ? "Select at least one group first" : "Upload a CSV first", variant: "destructive" });
+      toast({ title: missingSourceMessage, variant: "destructive" });
+      return;
+    }
+    if (needsListPreview) {
+      toast({ title: "Preview recipients first", variant: "destructive" });
       return;
     }
     const costNote = broadcastChannel === "sms" && broadcastPreview?.cost
@@ -213,6 +243,7 @@ export default function Messaging() {
           message: broadcastMessage.trim(),
           sourceType: broadcastSourceType,
           groupIds: broadcastSourceType === "pco_group" ? broadcastGroupIds : undefined,
+          listIds: broadcastSourceType === "pco_list" ? broadcastListIds : undefined,
           recipients: broadcastSourceType === "csv" ? broadcastCsvRows : undefined,
         }),
       });
@@ -222,6 +253,8 @@ export default function Messaging() {
       setBroadcastSubject("");
       setBroadcastMessage("");
       setBroadcastGroupIds([]);
+      setBroadcastListIds([]);
+      setBroadcastListSearch("");
       setBroadcastCsvRows([]);
       setBroadcastCsvFileName("");
       setBroadcastPreview(null);
@@ -240,8 +273,8 @@ export default function Messaging() {
           <MessageSquare className="h-8 w-8 text-primary" /> Messaging
         </h1>
         <p className="mt-2 text-muted-foreground">
-          Send a one-way text (via Twilio) or email (via Resend) to everyone in a Planning Center Group or to a CSV
-          list.
+          Send a one-way text (via Twilio) or email (via Resend) to a Planning Center Group, a Planning Center
+          List, or a CSV list.
         </p>
       </div>
 
@@ -319,12 +352,16 @@ export default function Messaging() {
             <Label>Send to</Label>
             <RadioGroup
               value={broadcastSourceType}
-              onValueChange={(value) => { setBroadcastSourceType(value as "pco_group" | "csv"); setBroadcastPreview(null); }}
+              onValueChange={(value) => { setBroadcastSourceType(value as BroadcastSourceType); setBroadcastPreview(null); }}
               className="flex flex-wrap gap-6"
             >
               <div className="flex items-center gap-2">
                 <RadioGroupItem value="pco_group" id="broadcast-source-group" />
                 <Label htmlFor="broadcast-source-group" className="font-normal">A Planning Center Group</Label>
+              </div>
+              <div className="flex items-center gap-2">
+                <RadioGroupItem value="pco_list" id="broadcast-source-list" />
+                <Label htmlFor="broadcast-source-list" className="font-normal">A Planning Center List</Label>
               </div>
               <div className="flex items-center gap-2">
                 <RadioGroupItem value="csv" id="broadcast-source-csv" />
@@ -368,6 +405,71 @@ export default function Messaging() {
                   </div>
                 )}
               </>
+            ) : broadcastSourceType === "pco_list" ? (
+              <div className="space-y-2">
+                {broadcastSourcesError && (
+                  <div className="flex items-center gap-2 text-sm text-destructive">
+                    <span>{broadcastSourcesError}</span>
+                    <Button type="button" size="sm" variant="outline" onClick={loadBroadcastSources}>Try again</Button>
+                  </div>
+                )}
+                {broadcastSourcesLoading && <p className="text-sm text-muted-foreground">Loading Planning Center lists…</p>}
+                {broadcastSources?.listsError && (
+                  <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                    <p>{broadcastSources.listsError}</p>
+                    <div className="mt-2 flex gap-2">
+                      <Button type="button" size="sm" onClick={() => window.location.assign(reconnectUrl)}>Reconnect Church Center</Button>
+                      <Button type="button" size="sm" variant="outline" onClick={loadBroadcastSources}>Retry</Button>
+                    </div>
+                  </div>
+                )}
+                {broadcastSources && !broadcastSources.listsError && !broadcastSources.lists.length && (
+                  <p className="text-xs text-muted-foreground">No Planning Center lists found.</p>
+                )}
+                {broadcastSources && broadcastSources.lists.length > 0 && (
+                  <>
+                    <Input
+                      className="max-w-md"
+                      value={broadcastListSearch}
+                      onChange={(event) => setBroadcastListSearch(event.target.value)}
+                      placeholder={`Search ${broadcastSources.lists.length} lists`}
+                      aria-label="Search Planning Center lists"
+                    />
+                    <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border p-2">
+                      {visibleLists.map((list) => {
+                        const tooBig = list.totalPeople !== null && list.totalPeople > broadcastSources.maxListPeople;
+                        const checked = broadcastListIds.includes(list.id);
+                        return (
+                          <label
+                            key={list.id}
+                            className={`flex items-center gap-2 rounded px-2 py-1 text-sm ${tooBig ? "text-muted-foreground" : "hover:bg-background"}`}
+                          >
+                            <input
+                              type="checkbox"
+                              className="h-4 w-4 shrink-0 rounded border-input"
+                              checked={checked}
+                              disabled={tooBig && !checked}
+                              onChange={(event) => toggleBroadcastList(list.id, event.target.checked)}
+                            />
+                            <span className="min-w-0 flex-1 break-words">{list.name}</span>
+                            <span className="shrink-0 text-right text-xs text-muted-foreground">
+                              {list.totalPeople !== null && `${list.totalPeople.toLocaleString()} people`}
+                              {tooBig ? " · too large" : list.refreshedAt ? ` · updated ${new Date(list.refreshedAt).toLocaleDateString()}` : ""}
+                            </span>
+                          </label>
+                        );
+                      })}
+                      {!visibleLists.length && <p className="px-2 py-1 text-sm text-muted-foreground">No lists match that search.</p>}
+                    </div>
+                    {selectedLists.length > 0 && (
+                      <p className="text-xs text-muted-foreground">Selected: {selectedLists.map((list) => list.name).join(", ")}</p>
+                    )}
+                    <p className="text-xs text-muted-foreground">
+                      Up to {broadcastSources.maxListPeople} people per send. Members are read from Planning Center when you preview and again when you send.
+                    </p>
+                  </>
+                )}
+              </div>
             ) : (
               <div className="max-w-md space-y-2">
                 <Input
@@ -430,12 +532,16 @@ export default function Messaging() {
                 broadcastSending ||
                 !broadcastMessage.trim() ||
                 (broadcastChannel === "email" && !broadcastSubject.trim()) ||
-                (broadcastSourceType === "pco_group" ? !broadcastGroupIds.length : !broadcastCsvRows.length)
+                !hasRecipientSource ||
+                needsListPreview
               }
             >
               {broadcastSending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}
               Send{broadcastPreview ? ` to ${broadcastPreview.validCount}` : ""}
             </Button>
+            {hasRecipientSource && needsListPreview && (
+              <p className="mt-2 text-xs text-muted-foreground">Preview recipients before sending to a list.</p>
+            )}
           </div>
 
           <div className="border-t pt-4">

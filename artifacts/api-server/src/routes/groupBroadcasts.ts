@@ -1,6 +1,6 @@
 // "Group Texting" (and, as of 2026-10-02, email) -- an admin-triggered,
-// one-way broadcast sent either to a Planning Center Group's members or to a
-// CSV-uploaded list, over SMS (Twilio) or email (Resend, via the same
+// one-way broadcast sent to a Planning Center Group's members, a Planning
+// Center People List, or a CSV-uploaded list, over SMS (Twilio) or email (Resend, via the same
 // lib/email.ts helper weeklyPulse.ts uses). On-demand only: no cron, no
 // persistent "config" to enable/disable, just compose a message, resolve
 // recipients, send, and log the result for a history list in the admin UI.
@@ -15,7 +15,7 @@ import { desc } from "drizzle-orm";
 import { requireToolAccess } from "../middlewares/requireToolAccess";
 import { getValidPlanningCenterAccessToken } from "../lib/planningCenter";
 import { sendSms, isSmsConfigured, getEstimatedSmsPrice, countSmsSegments } from "../lib/sms";
-import { sendEmail } from "../lib/email";
+import { sendIndividualEmails } from "../lib/email";
 import {
   PEOPLE_BASE,
   type JsonApiResource,
@@ -46,7 +46,13 @@ const PEOPLE_BATCH_DELAY_MS = 2_000;
 // revisit once the account's actual registered throughput tier is known.
 const SMS_SEND_DELAY_MS = 350;
 
+// A send runs inside one web request, about half a second per text, and some
+// Planning Center lists hold 25,000+ people. This keeps a list send to a few
+// minutes and stops a mis-click from texting the whole church.
+export const MAX_LIST_PEOPLE = 500;
+
 type Channel = "sms" | "email";
+type SourceType = "pco_group" | "pco_list" | "csv";
 
 function sendError(req: Request, res: Response, error: unknown, fallback: string) {
   const typed = error as Error & { status?: number; details?: string };
@@ -176,7 +182,23 @@ export async function resolveRecipientsFromGroups(groupIds: string[], accessToke
     }
   }
 
-  const ids = [...personIds];
+  return fetchContactsByPersonId([...personIds], accessToken);
+}
+
+// Picks the name, best phone (mobile first) and email for one person from
+// their attributes and their own PhoneNumber/Email resources.
+function toRawRecipient(id: string, attributes: Record<string, unknown>, contacts: JsonApiResource[]): RawRecipient {
+  const name = [firstValue(attributes, "first_name"), firstValue(attributes, "last_name")].filter(Boolean).join(" ") || `Person ${id}`;
+  const phones = contacts
+    .filter((item) => item.type === "PhoneNumber")
+    .map((item) => ({ number: text(item.attributes?.number), location: text(item.attributes?.location).toLowerCase() }))
+    .filter((item) => item.number);
+  const mobile = phones.find((phone) => phone.location.includes("mobile") || phone.location.includes("cell"))?.number;
+  const emails = contacts.filter((item) => item.type === "Email").map((item) => text(item.attributes?.address)).filter(Boolean);
+  return { name, phone: mobile || phones[0]?.number || null, email: emails[0] || null };
+}
+
+async function fetchContactsByPersonId(ids: string[], accessToken: string): Promise<RawRecipient[]> {
   const results: RawRecipient[] = [];
   const totalBatches = Math.ceil(ids.length / PEOPLE_BATCH_SIZE);
   for (let batchIndex = 0; batchIndex < totalBatches; batchIndex += 1) {
@@ -184,16 +206,8 @@ export async function resolveRecipientsFromGroups(groupIds: string[], accessToke
     const batchResults = await Promise.all(batch.map(async (id): Promise<RawRecipient> => {
       try {
         const page = await planningCenterRequest(`${PEOPLE_BASE}/people/${encodeURIComponent(id)}?include=emails,phone_numbers`, accessToken);
-        const attributes = page.data?.attributes ?? {};
-        const name = [firstValue(attributes, "first_name"), firstValue(attributes, "last_name")].filter(Boolean).join(" ") || `Person ${id}`;
         const included = Array.isArray(page.included) ? page.included as JsonApiResource[] : [];
-        const phones = included
-          .filter((item) => item.type === "PhoneNumber")
-          .map((item) => ({ number: text(item.attributes?.number), location: text(item.attributes?.location).toLowerCase() }))
-          .filter((item) => item.number);
-        const mobile = phones.find((phone) => phone.location.includes("mobile") || phone.location.includes("cell"))?.number;
-        const emails = included.filter((item) => item.type === "Email").map((item) => text(item.attributes?.address)).filter(Boolean);
-        return { name, phone: mobile || phones[0]?.number || null, email: emails[0] || null };
+        return toRawRecipient(id, page.data?.attributes ?? {}, included);
       } catch (error) {
         // Audit finding 1.10: an expired/revoked Planning Center access
         // token (401/403) was being swallowed here along with every other
@@ -219,23 +233,109 @@ export async function resolveRecipientsFromGroups(groupIds: string[], accessToke
   return results;
 }
 
+function tooManyPeopleError(count: number): Error {
+  const error = new Error(
+    `That selection has ${count.toLocaleString("en-US")} people. Lists are limited to ${MAX_LIST_PEOPLE} people per send, so pick a smaller list or narrow it in Planning Center.`,
+  ) as Error & { status?: number };
+  error.status = 400;
+  return error;
+}
+
+// Members of one or more Planning Center People Lists, read live on every
+// preview/send (nothing about lists is stored locally) so a smart list is as
+// current as Planning Center's own last refresh of it.
+//
+// GET /people/v2/lists/{id}/people returns Person resources; emails and
+// phone_numbers are requested alongside so a 300-person list is 3 calls, not
+// 300. If Planning Center ever leaves the contact details out for someone (no
+// emails/phone_numbers relationship on their record), that person is looked
+// up individually instead of being reported as having no contact info.
+export async function resolveRecipientsFromLists(listIds: string[], accessToken: string): Promise<RawRecipient[]> {
+  const people = new Map<string, JsonApiResource>();
+  const contacts = new Map<string, JsonApiResource>();
+  for (const listId of listIds) {
+    const visited = new Set<string>();
+    let next: string | null = `${PEOPLE_BASE}/lists/${encodeURIComponent(listId)}/people?per_page=100&include=emails,phone_numbers`;
+    while (next && !visited.has(next)) {
+      visited.add(next);
+      const page = await planningCenterRequest(next, accessToken);
+      // Stop on the first page of an oversized list rather than paging
+      // through thousands of people to find out.
+      const total = Number(page.meta?.total_count);
+      if (Number.isFinite(total) && total > MAX_LIST_PEOPLE) throw tooManyPeopleError(total);
+      for (const person of (Array.isArray(page.data) ? page.data : []) as JsonApiResource[]) people.set(person.id, person);
+      for (const item of (Array.isArray(page.included) ? page.included : []) as JsonApiResource[]) contacts.set(`${item.type}:${item.id}`, item);
+      if (people.size > MAX_LIST_PEOPLE) throw tooManyPeopleError(people.size);
+      next = typeof page.links?.next === "string" && page.links.next ? page.links.next : null;
+    }
+  }
+
+  const results: RawRecipient[] = [];
+  const missingContacts: string[] = [];
+  for (const [id, person] of people) {
+    const emails = relatedIds(person, "emails");
+    const phones = relatedIds(person, "phone_numbers");
+    if (!emails || !phones) {
+      missingContacts.push(id);
+      continue;
+    }
+    const own = [...emails.map((key) => `Email:${key}`), ...phones.map((key) => `PhoneNumber:${key}`)]
+      .map((key) => contacts.get(key))
+      .filter((item): item is JsonApiResource => Boolean(item));
+    if (own.length < emails.length + phones.length) {
+      missingContacts.push(id);
+      continue;
+    }
+    results.push(toRawRecipient(id, person.attributes ?? {}, own));
+  }
+  if (missingContacts.length) results.push(...await fetchContactsByPersonId(missingContacts, accessToken));
+  return results;
+}
+
+// Ids in a to-many relationship, or null when the response doesn't include it.
+function relatedIds(resource: JsonApiResource, name: string): string[] | null {
+  const data = (resource.relationships?.[name] as { data?: unknown } | undefined)?.data;
+  if (!Array.isArray(data)) return null;
+  return data.map((item) => text((item as { id?: unknown } | null)?.id)).filter(Boolean);
+}
+
 router.get("/sources", requireToolAccess("messaging"), async (req, res) => {
   try {
     const accessToken = await getValidPlanningCenterAccessToken(res.locals.dbUser.id);
     let groupsError: string | undefined;
-    const groupsCollection = await fetchCollection(`${GROUPS_BASE}/groups?per_page=100`, accessToken).catch((error) => {
+    let listsError: string | undefined;
+    const listsRequest = fetchCollection(`${PEOPLE_BASE}/lists?per_page=100&order=name`, accessToken).catch((error) => {
+      req.log.warn({ err: error }, "Failed to load Planning Center lists for group broadcast picker");
+      listsError = (error as Error & { status?: number }).status === 403
+        ? "Planning Center refused access to Lists. Check that your Planning Center account can view Lists in People, then reconnect Church Center."
+        : error instanceof Error ? error.message : String(error);
+      return { data: [] as JsonApiResource[], included: [] as JsonApiResource[] };
+    });
+    const groupsRequest = fetchCollection(`${GROUPS_BASE}/groups?per_page=100`, accessToken).catch((error) => {
       req.log.warn({ err: error }, "Failed to load Planning Center groups for group broadcast picker");
       groupsError = (error as Error & { status?: number }).status === 403
         ? "Reconnect Church Center to grant Groups access (the current connection predates it)."
         : error instanceof Error ? error.message : String(error);
       return { data: [] as JsonApiResource[], included: [] as JsonApiResource[] };
     });
+    const [groupsCollection, listsCollection] = await Promise.all([groupsRequest, listsRequest]);
     res.json({
       groups: groupsCollection.data.map((group) => ({
         id: group.id,
         name: firstValue(group.attributes ?? {}, "name") || `Group ${group.id}`,
       })),
       groupsError,
+      lists: listsCollection.data.map((list) => {
+        const attributes = list.attributes ?? {};
+        return {
+          id: list.id,
+          name: firstValue(attributes, "name", "name_or_description") || `List ${list.id}`,
+          totalPeople: typeof attributes.total_people === "number" ? attributes.total_people : null,
+          refreshedAt: firstValue(attributes, "refreshed_at") || null,
+        };
+      }),
+      listsError,
+      maxListPeople: MAX_LIST_PEOPLE,
       smsConfigured: isSmsConfigured(),
     });
   } catch (error) {
@@ -248,7 +348,8 @@ router.post("/send", requireToolAccess("messaging"), async (req, res) => {
     const channel: Channel = req.body?.channel === "email" ? "email" : "sms";
     const message = text(req.body?.message).trim();
     const subject = text(req.body?.subject).trim();
-    const sourceType: "pco_group" | "csv" = req.body?.sourceType === "csv" ? "csv" : "pco_group";
+    const requestedSource = req.body?.sourceType;
+    const sourceType: SourceType = requestedSource === "csv" || requestedSource === "pco_list" ? requestedSource : "pco_group";
     const dryRun = Boolean(req.body?.dryRun);
     // A dry run is purely "who would this go to" -- let the admin preview a
     // group/CSV selection before they've finished writing the message.
@@ -276,6 +377,16 @@ router.post("/send", requireToolAccess("messaging"), async (req, res) => {
       }
       const accessToken = await getValidPlanningCenterAccessToken(res.locals.dbUser.id);
       raw = await resolveRecipientsFromGroups(sourceGroupIds, accessToken);
+    } else if (sourceType === "pco_list") {
+      sourceGroupIds = Array.isArray(req.body?.listIds)
+        ? req.body.listIds.filter((id: unknown): id is string => typeof id === "string" && id.length > 0)
+        : [];
+      if (!sourceGroupIds.length) {
+        res.status(400).json({ error: "Select at least one list." });
+        return;
+      }
+      const accessToken = await getValidPlanningCenterAccessToken(res.locals.dbUser.id);
+      raw = await resolveRecipientsFromLists(sourceGroupIds, accessToken);
     } else {
       const provided = Array.isArray(req.body?.recipients) ? req.body.recipients : [];
       raw = provided
@@ -347,13 +458,16 @@ router.post("/send", requireToolAccess("messaging"), async (req, res) => {
         await new Promise((resolve) => setTimeout(resolve, SMS_SEND_DELAY_MS));
       }
     } else {
-      // Resend accepts an array of "to" addresses in one call -- no per-
-      // recipient pacing concern the way Twilio has, and no per-message
-      // cost worth estimating.
-      const outcome = await sendEmail({ to: validRecipients.map((recipient) => recipient.contact), subject, html: message.replace(/\n/g, "<br>") });
-      for (const recipient of validRecipients) {
+      // One email per person, so nobody sees anyone else's address.
+      const outcomes = await sendIndividualEmails({
+        to: validRecipients.map((recipient) => recipient.contact),
+        subject,
+        html: message.replace(/\n/g, "<br>"),
+      });
+      validRecipients.forEach((recipient, index) => {
+        const outcome = outcomes[index];
         results.push({ name: recipient.name, contact: recipient.contact, status: outcome.sent ? "sent" : "failed", error: outcome.error });
-      }
+      });
     }
 
     const successCount = results.filter((result) => result.status === "sent").length;

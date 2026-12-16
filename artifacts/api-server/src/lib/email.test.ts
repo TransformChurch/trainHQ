@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { resolveFromHeader, sendEmail, siteUrl } from "./email";
+import { resolveFromHeader, sendEmail, sendIndividualEmails, siteUrl } from "./email";
 
 test("unset or empty EMAIL_FROM falls back to the default sender", () => {
   assert.equal(resolveFromHeader(undefined), "Transform Church <onboarding@resend.dev>");
@@ -102,5 +102,31 @@ test("siteUrl prefers SITE_URL, then the first CORS origin, then the production 
   } finally {
     if (originalSite === undefined) delete process.env.SITE_URL; else process.env.SITE_URL = originalSite;
     if (originalCors === undefined) delete process.env.CORS_ALLOWED_ORIGINS; else process.env.CORS_ALLOWED_ORIGINS = originalCors;
+  }
+});
+
+test("sendIndividualEmails puts one address on each email and only fails the rejected batch", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalKey = process.env.RESEND_API_KEY;
+  const originalFrom = process.env.EMAIL_FROM;
+  const batches: any[][] = [];
+  process.env.RESEND_API_KEY = "test-key";
+  process.env.EMAIL_FROM = "pulse@transformchurch.app";
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://api.resend.com/emails/batch");
+    batches.push(JSON.parse(String(init.body)));
+    return batches.length === 2 ? new Response("nope", { status: 422 }) : new Response("{}", { status: 200 });
+  }) as typeof fetch;
+  try {
+    const to = Array.from({ length: 150 }, (_, index) => `p${index}@example.com`);
+    const results = await sendIndividualEmails({ to, subject: "s", html: "x" });
+    assert.deepEqual(batches.map((batch) => batch.length), [100, 50]);
+    assert.ok(batches.flat().every((email, index) => email.to.length === 1 && email.to[0] === to[index]));
+    assert.equal(results.filter((result) => result.sent).length, 100);
+    assert.equal(results[100].sent, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = originalKey;
+    if (originalFrom === undefined) delete process.env.EMAIL_FROM; else process.env.EMAIL_FROM = originalFrom;
   }
 });

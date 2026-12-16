@@ -31,10 +31,11 @@ export const groupBroadcastsTable = pgTable("group_broadcasts", {
   // Email only -- null for sms, since there's no equivalent concept for a text.
   subject: text("subject"),
   message: text("message").notNull(),
-  // "pco_group" | "csv"
+  // "pco_group" | "pco_list" | "csv"
   sourceType: text("source_type").notNull(),
-  // JSON array of Planning Center Group ids selected for this send -- empty
-  // when sourceType is "csv".
+  // JSON array of the Planning Center ids selected for this send: Group ids
+  // when sourceType is "pco_group", People List ids when it is "pco_list",
+  // empty when it is "csv".
   sourceGroupIds: text("source_group_ids").notNull().default("[]"),
   recipientCount: integer("recipient_count").notNull().default(0),
   successCount: integer("success_count").notNull().default(0),
