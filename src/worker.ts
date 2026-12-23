@@ -84,6 +84,9 @@ export interface Env {
   ONBOARDING_BACKUP_FORWARD?: string;
   // Domain of the chat addresses; defaults to transformchurch.app.
   ONBOARDING_EMAIL_DOMAIN?: string;
+  // Optional: lets the Onboarding alert email include a short AI summary
+  // (Claude Haiku) of the questions asked and a suggested next step.
+  ANTHROPIC_API_KEY?: string;
 }
 
 // `cloudflare:workers`'s `env` export is typed against the ambient `Env`
@@ -155,6 +158,7 @@ export class TransformChurchContainer extends Container<Env> {
     WEEKLY_PULSE_RUN_SECRET: env.WEEKLY_PULSE_RUN_SECRET ?? "",
     WIKI_DRIVE_SYNC_RUN_SECRET: env.WIKI_DRIVE_SYNC_RUN_SECRET ?? "",
     ONBOARDING_EMAIL_DOMAIN: env.ONBOARDING_EMAIL_DOMAIN ?? "",
+    ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY ?? "",
   };
 
   // Bridges the container's plain-HTTP object-storage calls to the real R2

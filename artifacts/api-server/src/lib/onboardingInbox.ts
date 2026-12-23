@@ -25,6 +25,7 @@ import {
   type User,
 } from "@workspace/db";
 import { emailButton, sendEmail, siteUrl } from "./email";
+import { summarizeWaiting, type WaitingSummary } from "./onboardingSummary";
 
 export const LOCATIONS = ["rutherford", "lyndhurst"] as const;
 
@@ -308,7 +309,7 @@ export async function fileInboundEmail(raw: ArrayBuffer | Uint8Array | string, e
   await db.update(onboardingConversationsTable).set(update).where(eq(onboardingConversationsTable.id, conversation.id));
 
   const notified = kind === "message"
-    ? await notifyChatMembers(chat, { ...conversation, contactName: conversation.contactName || fromName }, body || subject, attachments.length)
+    ? await notifyChatMembers(chat, { ...conversation, contactName: conversation.contactName || fromName }, attachments.length)
     : 0;
   return { status: "filed", chatId: chat.id, conversationId: conversation.id, messageId: message.id, kind, notified };
 }
@@ -322,12 +323,70 @@ function escapeHtml(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-// Emails everyone with access to the chat who has notifications on. Each
-// person gets their own email. Returns how many were sent.
+export function chatLink(chatId: number, conversationId: number): string {
+  return `${siteUrl()}/onboarding?chat=${chatId}&conversation=${conversationId}`;
+}
+
+// The "reply waiting" alert. Built separately so it can be tested.
+export function buildAlertEmail(input: {
+  chat: Pick<OnboardingChat, "id" | "team" | "location" | "address">;
+  conversation: Pick<OnboardingConversation, "id" | "contactEmail" | "contactName">;
+  waiting: string[];
+  summary: WaitingSummary;
+  attachmentCount: number;
+}): { subject: string; html: string } {
+  const { chat, conversation, waiting, summary, attachmentCount } = input;
+  const name = conversation.contactName || conversation.contactEmail;
+  const label = chatLabel(chat);
+  const link = chatLink(chat.id, conversation.id);
+  const latest = waiting.at(-1) ?? "";
+  const excerpt = latest.length > 600 ? `${latest.slice(0, 599)}…` : latest;
+  const heading = "margin:20px 0 8px;font-size:13px;letter-spacing:0.04em;text-transform:uppercase;color:#6b7280;";
+  const questions = summary.questions.length
+    ? `<ul style="margin:0;padding-left:20px;">${summary.questions.map((question) => `<li style="margin:0 0 4px;">${escapeHtml(question)}</li>`).join("")}</ul>`
+    : `<p style="margin:0;color:#6b7280;">No direct questions.</p>`;
+  const html = `
+    <h2 style="margin:0 0 6px;">${escapeHtml(name)} is waiting for a reply</h2>
+    <p style="margin:0 0 4px;">Chat: <strong>${escapeHtml(label)}</strong></p>
+    <p style="margin:0 0 4px;color:#6b7280;">From ${escapeHtml(conversation.contactEmail)} to ${escapeHtml(chat.address)}@${escapeHtml(inboxDomain())}</p>
+    ${waiting.length > 1 ? `<p style="margin:0;color:#6b7280;">${waiting.length} messages are waiting.</p>` : ""}
+    ${emailButton(`Open the ${label} chat`, link)}
+    <p style="${heading}">Questions they asked</p>
+    ${questions}
+    <p style="${heading}">Suggested next step</p>
+    <p style="margin:0;">${escapeHtml(summary.nextStep)}</p>
+    <p style="${heading}">${waiting.length > 1 ? "Their latest message" : "Their message"}</p>
+    <div style="margin:0;padding:12px 16px;background:#f3f4f6;border-radius:10px;white-space:pre-wrap;">${escapeHtml(excerpt)}</div>
+    ${attachmentCount ? `<p style="margin:8px 0 0;color:#6b7280;">Includes ${attachmentCount} attachment${attachmentCount === 1 ? "" : "s"}.</p>` : ""}
+    <p style="margin:20px 0 0;font-size:13px;color:#6b7280;">
+      ${summary.source === "ai" ? "The questions and next step were summarized automatically. Read the full message before replying." : "Questions were pulled from the message automatically."}
+      Reply on the Onboarding page so the answer comes from ${escapeHtml(chat.address)}@${escapeHtml(inboxDomain())}:
+      <a href="${escapeHtml(link)}" style="color:#0a0a0a;">${escapeHtml(link)}</a>
+    </p>
+  `;
+  return { subject: `Reply waiting in ${label}: ${name}`, html };
+}
+
+// The person's messages since the team last replied (oldest first).
+async function waitingMessages(conversationId: number): Promise<string[]> {
+  const rows = await db
+    .select({ direction: onboardingMessagesTable.direction, kind: onboardingMessagesTable.kind, body: onboardingMessagesTable.body, subject: onboardingMessagesTable.subject, sendStatus: onboardingMessagesTable.sendStatus })
+    .from(onboardingMessagesTable)
+    .where(eq(onboardingMessagesTable.conversationId, conversationId))
+    .orderBy(asc(onboardingMessagesTable.createdAt), asc(onboardingMessagesTable.id));
+  const waiting: string[] = [];
+  for (const row of rows) {
+    if (row.direction === "out" && row.sendStatus === "sent") waiting.length = 0;
+    else if (row.direction === "in" && row.kind === "message") waiting.push(row.body || row.subject);
+  }
+  return waiting.slice(-10);
+}
+
+// Emails everyone with access to the chat who has alerts on. Each person
+// gets their own email. Returns how many were sent.
 async function notifyChatMembers(
   chat: OnboardingChat,
   conversation: Pick<OnboardingConversation, "id" | "contactEmail" | "contactName">,
-  text: string,
   attachmentCount: number,
 ): Promise<number> {
   const members = await db
@@ -335,24 +394,12 @@ async function notifyChatMembers(
     .from(onboardingChatMembersTable)
     .where(and(eq(onboardingChatMembersTable.chatId, chat.id), eq(onboardingChatMembersTable.notify, true)));
   if (!members.length) return 0;
-  const who = conversation.contactName ? `${conversation.contactName} (${conversation.contactEmail})` : conversation.contactEmail;
-  const link = `${siteUrl()}/onboarding?chat=${chat.id}&conversation=${conversation.id}`;
-  const excerpt = text.length > 600 ? `${text.slice(0, 599)}…` : text;
-  const html = `
-    <h2 style="margin:0 0 12px;">New message in ${escapeHtml(chatLabel(chat))}</h2>
-    <p style="margin:0 0 12px;"><strong>From:</strong> ${escapeHtml(who)}</p>
-    <div style="margin:0 0 12px;padding:12px 16px;background:#f3f4f6;border-radius:10px;white-space:pre-wrap;">${escapeHtml(excerpt)}</div>
-    ${attachmentCount ? `<p style="margin:0 0 12px;color:#6b7280;">Includes ${attachmentCount} attachment${attachmentCount === 1 ? "" : "s"}.</p>` : ""}
-    <p style="margin:0;">Reply from the Onboarding page so the answer comes from ${escapeHtml(chat.address)}@${escapeHtml(inboxDomain())}.</p>
-    ${emailButton("Open the chat", link)}
-  `;
+  const waiting = await waitingMessages(conversation.id);
+  const summary = await summarizeWaiting({ chatLabel: chatLabel(chat), contactName: conversation.contactName || conversation.contactEmail, messages: waiting });
+  const { subject, html } = buildAlertEmail({ chat, conversation, waiting, summary, attachmentCount });
   let sent = 0;
   for (const member of members) {
-    const result = await sendEmail({
-      to: member.email,
-      subject: `New message for ${chatLabel(chat)} from ${conversation.contactName || conversation.contactEmail}`,
-      html,
-    });
+    const result = await sendEmail({ to: member.email, subject, html });
     if (result.sent) sent += 1;
   }
   return sent;

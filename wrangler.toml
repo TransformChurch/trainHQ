@@ -33,6 +33,9 @@
 #   dashboard, transformchurch.app > Email > Email Routing > Routing rules,
 #   set the Catch-all address to "Send to a Worker" > transform-church-api
 #   (src/worker.ts email()). Addresses with no chat are bounced.
+#   ANTHROPIC_API_KEY (optional): the Onboarding "reply waiting" alert then
+#   gets a short AI summary (Claude Haiku) of the questions asked and a
+#   suggested next step. Without it the questions are pulled from the text.
 #   Bootstrap-only (set for the first deploy, then remove):
 #   INITIAL_ADMIN_EMAIL or INITIAL_ADMIN_EXTERNAL_USER_ID
 #
