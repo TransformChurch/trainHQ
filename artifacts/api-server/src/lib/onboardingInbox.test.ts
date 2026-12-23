@@ -15,6 +15,7 @@ import {
   unwrapLines,
   personalReply,
   campusInstagram,
+  isInlineImage,
 } from "./onboardingInbox";
 
 test("chat addresses are normalized and validated", () => {
@@ -143,4 +144,15 @@ test("replies to people read like a personal email pointing to the public site a
   assert.ok(!rutherford.html.includes("transformchurch_lyndhurst"));
   assert.equal(campusInstagram("Lyndhurst"), "transformchurch_lyndhurst");
   assert.equal(campusInstagram("rutherford"), "transformchurchnj");
+});
+
+test("signature-image placeholders and inline pictures are left out", () => {
+  const outlook = "Who's this?\n\nThank you,\n\n[signatureImage]\n________________________________\nFrom: Transform Church Test <test.lyndhurst@transformchurch.app>\nSent: Wednesday, 23 December 2026 12:41:06\nTo: andrew@transformchurch.com\nSubject: Re: Test";
+  assert.equal(cleanReplyText(outlook), "Who's this?\n\nThank you,");
+  assert.equal(cleanReplyText("Thanks!\n\n[image: logo.png]"), "Thanks!");
+  assert.equal(cleanReplyText("See [image] below? No, this stays."), "See [image] below? No, this stays.");
+  assert.equal(isInlineImage({ mimeType: "image/png", disposition: "inline", contentId: "<x>" }), true);
+  assert.equal(isInlineImage({ mimeType: "image/png", disposition: "attachment", contentId: "<id-1>" }), true);
+  assert.equal(isInlineImage({ mimeType: "image/jpeg", disposition: "attachment", contentId: null }), false);
+  assert.equal(isInlineImage({ mimeType: "application/pdf", disposition: "inline", contentId: "<y>" }), false);
 });

@@ -126,6 +126,8 @@ export function unwrapLines(text: string): string {
 // The new part of a reply, without the quoted earlier messages, signature
 // delimiter or "Sent from my iPhone". Falls back to the whole text when
 // trimming would leave nothing (e.g. someone typed below the quote).
+const INLINE_IMAGE_PLACEHOLDER = /^\s*\[(?:signature\s*image|image(?::[^\]]*)?|cid:[^\]]*|inline image[^\]]*)\]\s*$/i;
+
 export function cleanReplyText(text: string): string {
   const normalized = text.replace(/\r\n?/g, "\n");
   const cutPatterns = [
@@ -144,7 +146,9 @@ export function cleanReplyText(text: string): string {
     const match = pattern.exec(normalized);
     if (match && match.index < cut) cut = match.index;
   }
-  let lines = normalized.slice(0, cut).split("\n");
+  // Placeholders mail apps leave where an inline image (usually a
+  // signature logo) was: "[signatureImage]", "[image: logo.png]", "[cid:...]".
+  let lines = normalized.slice(0, cut).split("\n").filter((line) => !INLINE_IMAGE_PLACEHOLDER.test(line));
   // Drop a trailing block of ">" quoted lines.
   while (lines.length && (/^\s*>/.test(lines[lines.length - 1]) || !lines[lines.length - 1].trim())) lines.pop();
   // Drop mobile sign-offs.
@@ -250,6 +254,11 @@ async function findConversationForInbound(
   return rows[0] ?? null;
 }
 
+export function isInlineImage(attachment: { disposition?: string | null; contentId?: string | null; mimeType?: string | null }): boolean {
+  const image = (attachment.mimeType ?? "").toLowerCase().startsWith("image/");
+  return image && (attachment.disposition === "inline" || Boolean(attachment.contentId));
+}
+
 export async function fileInboundEmail(raw: ArrayBuffer | Uint8Array | string, envelope: InboundEnvelope): Promise<InboundResult> {
   const address = chatAddressFromRecipient(envelope.to);
   const chat = address
@@ -268,7 +277,9 @@ export async function fileInboundEmail(raw: ArrayBuffer | Uint8Array | string, e
   const fullText = unwrapLines((email.text ?? "").trim() || htmlToText(email.html ?? ""));
   const body = cleanReplyText(fullText);
   const kind = classifyInbound(headers, fromAddress, subject);
-  const attachments = (email.attachments ?? []).map((attachment) => ({
+  // Inline pictures (signature logos and the like) aren't attachments the
+  // person meant to send, so they aren't listed.
+  const attachments = (email.attachments ?? []).filter((attachment) => !isInlineImage(attachment)).map((attachment) => ({
     filename: attachment.filename ?? "attachment",
     size: typeof attachment.content === "string" ? attachment.content.length : attachment.content.byteLength,
   }));
