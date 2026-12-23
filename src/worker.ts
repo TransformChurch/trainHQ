@@ -78,6 +78,12 @@ export interface Env {
   // POST /api/admin/wiki-drive-sync/run-scheduled. Set with
   // `wrangler secret put WIKI_DRIVE_SYNC_RUN_SECRET`.
   WIKI_DRIVE_SYNC_RUN_SECRET?: string;
+  // Onboarding chats (email() below). Optional: a verified Email Routing
+  // destination address that gets a copy of every email that reaches a
+  // chat, as a safety net while the feature is new.
+  ONBOARDING_BACKUP_FORWARD?: string;
+  // Domain of the chat addresses; defaults to transformchurch.app.
+  ONBOARDING_EMAIL_DOMAIN?: string;
 }
 
 // `cloudflare:workers`'s `env` export is typed against the ambient `Env`
@@ -148,6 +154,7 @@ export class TransformChurchContainer extends Container<Env> {
     INITIAL_ADMIN_EXTERNAL_USER_ID: env.INITIAL_ADMIN_EXTERNAL_USER_ID ?? "",
     WEEKLY_PULSE_RUN_SECRET: env.WEEKLY_PULSE_RUN_SECRET ?? "",
     WIKI_DRIVE_SYNC_RUN_SECRET: env.WIKI_DRIVE_SYNC_RUN_SECRET ?? "",
+    ONBOARDING_EMAIL_DOMAIN: env.ONBOARDING_EMAIL_DOMAIN ?? "",
   };
 
   // Bridges the container's plain-HTTP object-storage calls to the real R2
@@ -261,6 +268,96 @@ async function callContainer(workerEnv: Env, path: string, secret: string, label
   }
 }
 
+// ---------------------------------------------------------------------------
+// Onboarding chats: incoming email (2026-12-23)
+//
+// Email Routing hands every email for a chat address to email() below. The
+// untouched email is saved to R2 first, so nothing is lost if the API is
+// down; then it is posted to the API, which files it into a chat
+// (routes/onboarding.ts). If the API can't be reached, a small "pending"
+// note is left in R2 and the 15-minute tick tries again.
+const ONBOARDING_INBOUND_PATH = "/api/onboarding/inbound";
+const ONBOARDING_RAW_PREFIX = "onboarding-inbox/raw/";
+const ONBOARDING_PENDING_PREFIX = "onboarding-inbox/pending/";
+
+interface PendingInbound { rawKey: string; to: string; from: string; attempts: number }
+
+// Returns the API's HTTP status, or 0 when it couldn't be reached.
+async function postInbound(workerEnv: Env, raw: ArrayBuffer, pending: Omit<PendingInbound, "attempts">): Promise<number> {
+  try {
+    const response = await getContainer(workerEnv.API_CONTAINER, "primary").fetch(new Request(`https://internal${ONBOARDING_INBOUND_PATH}`, {
+      method: "POST",
+      headers: {
+        "content-type": "message/rfc822",
+        "x-internal-secret": workerEnv.WEEKLY_PULSE_RUN_SECRET ?? "",
+        "x-envelope-to": pending.to,
+        "x-envelope-from": pending.from,
+        "x-raw-key": pending.rawKey,
+      },
+      body: raw,
+    }));
+    if (!response.ok && response.status !== 404) {
+      console.error(`Onboarding email not filed: ${response.status} ${(await response.text().catch(() => "")).slice(0, 300)}`);
+    }
+    return response.status;
+  } catch (error) {
+    console.error(`Onboarding email not filed: ${error instanceof Error ? error.message : String(error)}`);
+    return 0;
+  }
+}
+
+async function receiveOnboardingEmail(message: ForwardableEmailMessage, workerEnv: Env): Promise<void> {
+  const raw = await new Response(message.raw).arrayBuffer();
+  const id = crypto.randomUUID();
+  const rawKey = `${ONBOARDING_RAW_PREFIX}${new Date().toISOString().slice(0, 10)}/${id}.eml`;
+  await workerEnv.STORAGE_BUCKET.put(rawKey, raw, {
+    httpMetadata: { contentType: "message/rfc822" },
+    customMetadata: { to: message.to, from: message.from },
+  });
+  const status = await postInbound(workerEnv, raw, { rawKey, to: message.to, from: message.from });
+  if (status === 404) {
+    // No chat uses this address: refuse it so the sender gets a bounce.
+    await workerEnv.STORAGE_BUCKET.delete(rawKey);
+    message.setReject("There is no Transform Church inbox at this address.");
+    return;
+  }
+  if (status < 200 || status >= 300) {
+    const note: PendingInbound = { rawKey, to: message.to, from: message.from, attempts: 1 };
+    await workerEnv.STORAGE_BUCKET.put(`${ONBOARDING_PENDING_PREFIX}${id}.json`, JSON.stringify(note));
+  }
+  const backup = workerEnv.ONBOARDING_BACKUP_FORWARD?.trim();
+  if (backup) {
+    try {
+      await message.forward(backup);
+    } catch (error) {
+      console.error(`Onboarding backup forward failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
+// Retries emails the API couldn't take when they arrived. Gives up on one
+// after a day of tries (96 ticks); its raw copy stays in R2 either way.
+async function retryPendingInbound(workerEnv: Env): Promise<void> {
+  const listing = await workerEnv.STORAGE_BUCKET.list({ prefix: ONBOARDING_PENDING_PREFIX, limit: 25 });
+  for (const object of listing.objects) {
+    try {
+      const noteObject = await workerEnv.STORAGE_BUCKET.get(object.key);
+      if (!noteObject) continue;
+      const note = JSON.parse(await noteObject.text()) as PendingInbound;
+      const rawObject = await workerEnv.STORAGE_BUCKET.get(note.rawKey);
+      const status = rawObject ? await postInbound(workerEnv, await rawObject.arrayBuffer(), note) : 410;
+      if ((status >= 200 && status < 300) || status === 404 || status === 410 || note.attempts + 1 >= 96) {
+        await workerEnv.STORAGE_BUCKET.delete(object.key);
+        if (status === 0 || status >= 500) console.error(`Onboarding email ${note.rawKey} was never filed; it is still saved in R2.`);
+      } else {
+        await workerEnv.STORAGE_BUCKET.put(object.key, JSON.stringify({ ...note, attempts: note.attempts + 1 }));
+      }
+    } catch (error) {
+      console.error(`Onboarding retry failed for ${object.key}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
 async function runDueJobs(instant: Date, workerEnv: Env): Promise<void> {
   const { fixed, pulseSlot } = dueJobs(instant, await readPulseSlots(workerEnv));
   const calls: Promise<void>[] = fixed.map((id) => {
@@ -275,6 +372,7 @@ async function runDueJobs(instant: Date, workerEnv: Env): Promise<void> {
   if (await broadcastActive(workerEnv)) {
     calls.push(callContainer(workerEnv, BROADCAST_RESUME_PATH, workerEnv.WEEKLY_PULSE_RUN_SECRET ?? "", "broadcast_resume"));
   }
+  calls.push(retryPendingInbound(workerEnv));
   await Promise.all(calls);
 }
 
@@ -295,5 +393,10 @@ export default {
   async scheduled(controller: ScheduledController, workerEnv: Env, ctx: ExecutionContext): Promise<void> {
     if (controller.cron !== SCHEDULER_CRON) return;
     ctx.waitUntil(runDueJobs(new Date(controller.scheduledTime), workerEnv));
+  },
+
+  // Email Routing: point the chat addresses (or a catch-all) at this Worker.
+  async email(message: ForwardableEmailMessage, workerEnv: Env): Promise<void> {
+    await receiveOnboardingEmail(message, workerEnv);
   },
 };

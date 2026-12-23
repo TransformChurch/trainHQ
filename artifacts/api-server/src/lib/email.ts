@@ -13,6 +13,13 @@ export interface SendEmailInput {
   subject: string;
   html: string;
   attachments?: EmailAttachment[];
+  // Optional overrides, used by Onboarding chat replies (routes/onboarding.ts)
+  // to send from the chat's own address with threading headers. `from` is
+  // checked the same way EMAIL_FROM is.
+  from?: string;
+  replyTo?: string;
+  text?: string;
+  headers?: Record<string, string>;
 }
 
 export interface SendEmailResult {
@@ -22,6 +29,8 @@ export interface SendEmailResult {
   // failure, so callers that need to know (e.g. to record lastRunError) can
   // tell the difference from a caller that's fine to fire-and-forget.
   error?: string;
+  // Resend's id for the sent email, when it returned one.
+  id?: string;
 }
 
 const DEFAULT_FROM_NAME = "Transform Church";
@@ -178,15 +187,17 @@ export async function sendIndividualEmails(
   return results;
 }
 
-export async function sendEmail({ to, subject, html, attachments }: SendEmailInput): Promise<SendEmailResult> {
+export async function sendEmail({ to, subject, html, attachments, from: fromOverride, replyTo, text, headers }: SendEmailInput): Promise<SendEmailResult> {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) return { sent: false, error: "RESEND_API_KEY is not configured" };
 
-  const from = resolveFromHeader();
+  const from = resolveFromHeader(fromOverride ?? process.env.EMAIL_FROM);
   if (!from) {
     return {
       sent: false,
-      error: "EMAIL_FROM is set but is not a valid sender. Use an address like pulse@yourdomain.com or Name <pulse@yourdomain.com>.",
+      error: fromOverride
+        ? `"${fromOverride}" is not a valid sender address.`
+        : "EMAIL_FROM is set but is not a valid sender. Use an address like pulse@yourdomain.com or Name <pulse@yourdomain.com>.",
     };
   }
   try {
@@ -201,6 +212,9 @@ export async function sendEmail({ to, subject, html, attachments }: SendEmailInp
         to,
         subject,
         html: brandEmailHtml(html),
+        ...(text ? { text } : {}),
+        ...(replyTo ? { reply_to: replyTo } : {}),
+        ...(headers && Object.keys(headers).length ? { headers } : {}),
         ...(attachments?.length
           ? {
               attachments: attachments.map((attachment) => ({
@@ -217,7 +231,8 @@ export async function sendEmail({ to, subject, html, attachments }: SendEmailInp
       // from-field rejection can be diagnosed straight from the admin UI.
       return { sent: false, error: `Resend returned ${response.status}: ${body.slice(0, 500)} (sent from: ${from})` };
     }
-    return { sent: true };
+    const result = (await response.json().catch(() => null)) as { id?: unknown } | null;
+    return { sent: true, ...(typeof result?.id === "string" ? { id: result.id } : {}) };
   } catch (err) {
     return { sent: false, error: err instanceof Error ? err.message : String(err) };
   }

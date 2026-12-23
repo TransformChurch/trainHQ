@@ -28,6 +28,7 @@ import scheduledReportsRouter from "./scheduledReports";
 import engagementRouter from "./engagement";
 import checkinMastersRouter from "./checkinMasters";
 import growthPathRouter from "./growthPath";
+import onboardingRouter from "./onboarding";
 
 const router: IRouter = Router();
 
@@ -61,5 +62,6 @@ router.use("/scheduled-reports", scheduledReportsRouter);
 router.use("/engagement", engagementRouter);
 router.use("/checkin-masters", checkinMastersRouter);
 router.use("/growth-path", growthPathRouter);
+router.use("/onboarding", onboardingRouter);
 
 export default router;

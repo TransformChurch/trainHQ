@@ -29,6 +29,7 @@ import Reporting from "@/pages/Reporting";
 import EngagementDashboard from "@/pages/EngagementDashboard";
 import ToolManagement from "@/pages/ToolManagement";
 import Messaging from "@/pages/Messaging";
+import Onboarding from "@/pages/Onboarding";
 import NotFound from "@/pages/not-found";
 import { useUpsertMe, useGetMe } from "@workspace/api-client-react";
 import { setAuthTokenGetter, setBaseUrl } from "@workspace/api-client-react";
@@ -348,6 +349,7 @@ function AppRoutes() {
           <Route path="/engagement"><ProtectedRoute component={EngagementDashboard} tool="engagement" /></Route>
           <Route path="/reporting/engagement"><Redirect to="/engagement" /></Route>
           <Route path="/messaging"><ProtectedRoute component={Messaging} tool="messaging" /></Route>
+          <Route path="/onboarding"><ProtectedRoute component={Onboarding} /></Route>
           <Route path="/admin"><ProtectedRoute component={AdminDashboard} adminOnly /></Route>
           <Route path="/admin/users"><ProtectedRoute component={AdminUsers} managerOrAdmin /></Route>
           <Route path="/admin/content"><Redirect to="/admin/modules" /></Route>

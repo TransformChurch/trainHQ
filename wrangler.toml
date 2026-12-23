@@ -26,6 +26,13 @@
 #   also requires Twilio's A2P 10DLC registration (brand + campaign), a
 #   one-time step done in the Twilio console, outside what these secrets
 #   alone cover.
+#   ONBOARDING_BACKUP_FORWARD (optional): an address verified under Email
+#   Routing > Destination addresses that gets a copy of every email that
+#   reaches an Onboarding chat -- a safety net while the feature is new.
+#   Onboarding chats also need Email Routing pointed at this Worker: in the
+#   dashboard, transformchurch.app > Email > Email Routing > Routing rules,
+#   set the Catch-all address to "Send to a Worker" > transform-church-api
+#   (src/worker.ts email()). Addresses with no chat are bounced.
 #   Bootstrap-only (set for the first deploy, then remove):
 #   INITIAL_ADMIN_EMAIL or INITIAL_ADMIN_EXTERNAL_USER_ID
 #

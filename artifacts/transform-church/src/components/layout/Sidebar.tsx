@@ -2,7 +2,7 @@ import { Link, useLocation } from "wouter";
 import { useGetMe } from "@workspace/api-client-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/App";
-import { BookOpen, LayoutDashboard, Settings, Video, ShieldCheck, LogOut, Menu, UserCircle, Users, TrendingUp, UsersRound, FileText, Wrench, BarChart3, Gauge, Library, MessageSquare, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import { BookOpen, LayoutDashboard, Settings, Video, ShieldCheck, LogOut, Menu, UserCircle, Users, TrendingUp, UsersRound, FileText, Wrench, BarChart3, Gauge, Library, MessageSquare, SlidersHorizontal, Inbox, type LucideIcon } from "lucide-react";
 import wordmark from "@assets/TC_Black_Wordmark_1782833324395.png";
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { useEffect, useState } from "react";
@@ -36,6 +36,7 @@ export function Sidebar() {
   const [facilitiesAllowed, setFacilitiesAllowed] = useState(false);
   const [wikiAllowed, setWikiAllowed] = useState(false);
   const [tcWikiAllowed, setTcWikiAllowed] = useState(false);
+  const [onboardingAllowed, setOnboardingAllowed] = useState(false);
 
   const isProfileIncomplete = user && (!user.phone || !user.firstName || !user.lastName);
 
@@ -44,12 +45,14 @@ export function Sidebar() {
       setFacilitiesAllowed(false);
       setWikiAllowed(false);
       setTcWikiAllowed(false);
+      setOnboardingAllowed(false);
       return;
     }
     if (user.role === "admin") {
       setFacilitiesAllowed(true);
       setWikiAllowed(true);
       setTcWikiAllowed(true);
+      setOnboardingAllowed(true);
       return;
     }
     const token = sessionStorage.getItem("auth_bearer_token");
@@ -72,6 +75,13 @@ export function Sidebar() {
       .then((response) => response.ok ? response.json() : { allowed: false })
       .then((result: { allowed?: boolean }) => setTcWikiAllowed(result.allowed === true))
       .catch(() => setTcWikiAllowed(false));
+    // Shown to anyone an admin added to at least one onboarding chat.
+    fetch(`${apiBase}/api/onboarding/access`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+      .then((response) => response.ok ? response.json() : { allowed: false })
+      .then((result: { allowed?: boolean }) => setOnboardingAllowed(result.allowed === true))
+      .catch(() => setOnboardingAllowed(false));
   }, [user?.id, user?.role, basePath]);
 
   const learningItems: NavigationItem[] = [
@@ -90,6 +100,7 @@ export function Sidebar() {
     ...(toolAccess.can("reporting") ? [{ href: "/reporting", label: "Reporting", icon: BarChart3 }] : []),
     ...(toolAccess.can("engagement") ? [{ href: "/engagement", label: "Engagement", icon: Gauge }] : []),
     ...(toolAccess.can("messaging") ? [{ href: "/messaging", label: "Messaging", icon: MessageSquare }] : []),
+    ...(onboardingAllowed ? [{ href: "/onboarding", label: "Onboarding", icon: Inbox }] : []),
   ];
 
   const managerItems: NavigationItem[] = [

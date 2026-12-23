@@ -330,6 +330,13 @@
       "when": 1791058200040,
       "tag": "0046_broadcast_queue",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1791058200050,
+      "tag": "0047_onboarding_inbox",
+      "breakpoints": true
     }
   ]
 }

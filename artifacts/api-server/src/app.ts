@@ -65,6 +65,9 @@ app.use(cors({
   methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Authorization", "Content-Type"],
 }));
+// Incoming Onboarding email from the Worker: the raw message as the body
+// (Cloudflare accepts up to 25 MiB). See routes/onboarding.ts.
+app.use("/api/onboarding/inbound", express.raw({ type: () => true, limit: "30mb" }));
 // A 10,000-row CSV send is well past the default 100 KB body limit.
 app.use("/api/group-broadcasts/send", express.json({ limit: "3mb" }));
 // Direct object uploads must remain an unread stream, including uploads whose
