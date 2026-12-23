@@ -103,6 +103,26 @@ export function htmlToText(html: string): string {
     .trim();
 }
 
+// Gmail and other mail apps hard-wrap plain text at ~76 characters, which
+// splits sentences across lines ("What are the next\nsteps?"). Joins a long
+// line to the next one when the next line continues the same paragraph.
+export function unwrapLines(text: string): string {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const out: string[] = [];
+  for (const line of lines) {
+    const previous = out.at(-1);
+    const continues =
+      previous !== undefined &&
+      previous.length >= 60 &&
+      !/^\s*>/.test(previous) &&
+      line.trim() !== "" &&
+      !/^\s*(>|[-*•]\s|\d+[.)]\s)/.test(line);
+    if (continues) out[out.length - 1] = `${previous.replace(/\s+$/, "")} ${line.trimStart()}`;
+    else out.push(line);
+  }
+  return out.join("\n");
+}
+
 // The new part of a reply, without the quoted earlier messages, signature
 // delimiter or "Sent from my iPhone". Falls back to the whole text when
 // trimming would leave nothing (e.g. someone typed below the quote).
@@ -245,7 +265,7 @@ export async function fileInboundEmail(raw: ArrayBuffer | Uint8Array | string, e
   const messageId = messageIdsIn(email.messageId)[0] ?? null;
   const inReplyTo = email.inReplyTo ?? null;
   const references = email.references ?? null;
-  const fullText = (email.text ?? "").trim() || htmlToText(email.html ?? "");
+  const fullText = unwrapLines((email.text ?? "").trim() || htmlToText(email.html ?? ""));
   const body = cleanReplyText(fullText);
   const kind = classifyInbound(headers, fromAddress, subject);
   const attachments = (email.attachments ?? []).map((attachment) => ({

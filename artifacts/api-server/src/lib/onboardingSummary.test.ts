@@ -10,6 +10,13 @@ test("questions are pulled out of the message, in order, without repeats", () =>
   assert.deepEqual(extractQuestions("- Is there parking?\n> quoted?"), ["Is there parking?", "quoted?"]);
 });
 
+test("a question wrapped across two lines stays whole", () => {
+  assert.deepEqual(
+    extractQuestions("I'd love to help on the production team on Sundays. What are the next\nsteps? Do I need a background check first?\n\nThanks,\nAndrew"),
+    ["What are the next steps?", "Do I need a background check first?"],
+  );
+});
+
 test("at most five questions are listed", () => {
   const text = Array.from({ length: 8 }, (_, i) => `Question number ${i}?`).join(" ");
   assert.equal(extractQuestions(text).length, 5);

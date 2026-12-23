@@ -12,6 +12,7 @@ import {
   normalizeEmail,
   replySubject,
   suggestedChatAddress,
+  unwrapLines,
 } from "./onboardingInbox";
 
 test("chat addresses are normalized and validated", () => {
@@ -107,4 +108,18 @@ test("replies come from the chat's own address", () => {
     chatFromHeader({ address: "kids.rutherford", senderName: "TC Kids, Rutherford", team: "Kids" }),
     "TC Kids Rutherford <kids.rutherford@transformchurch.app>",
   );
+});
+
+test("hard-wrapped lines from Gmail are joined back into sentences", () => {
+  const wrapped = "Hi! This is a test of the new Onboarding chats.\n\nI'd love to help on the production team on Sundays. What are the next\nsteps? Do I need a background check first?\n\nThanks,\nAndrew";
+  assert.equal(
+    unwrapLines(wrapped),
+    "Hi! This is a test of the new Onboarding chats.\n\nI'd love to help on the production team on Sundays. What are the next steps? Do I need a background check first?\n\nThanks,\nAndrew",
+  );
+  // Short lines, lists and quotes are left alone.
+  assert.equal(unwrapLines("Thanks,\nAndrew"), "Thanks,\nAndrew");
+  const list = "Here is everything I can help with on Sundays and Wednesday nights:\n- sound\n- lights";
+  assert.equal(unwrapLines(list), list);
+  const quote = "> This is a long quoted line from an earlier email that goes past sixty\n> characters";
+  assert.equal(unwrapLines(quote), quote);
 });

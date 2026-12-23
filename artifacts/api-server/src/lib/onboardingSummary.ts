@@ -25,7 +25,8 @@ function tidy(value: string, max: number): string {
 // Sentences that end with "?", in order, without repeats.
 export function extractQuestions(text: string): string[] {
   const questions: string[] = [];
-  for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+  // One paragraph at a time, so a sentence wrapped across lines stays whole.
+  for (const line of text.replace(/\r\n?/g, "\n").split(/\n\s*\n/).map((paragraph) => paragraph.replace(/\s*\n\s*/g, " "))) {
     // Split after . ! ? while keeping the punctuation.
     const sentences = line.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [];
     for (const sentence of sentences) {
