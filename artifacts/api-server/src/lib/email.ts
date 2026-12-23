@@ -1,7 +1,10 @@
 // Shared Resend sender. Every outgoing email goes through sendEmail(), and
 // sendEmail() wraps the caller's HTML in the Transform Church branded layout
-// (logo header + footer with a link to the website), so no email can go out
-// without the website on it. Callers pass only their message body.
+// (logo header + footer with a link to the website). Callers pass only their
+// message body. The one exception is Onboarding chat replies to people
+// outside the church staff (branded: false): those read like a personal
+// email and carry their own signature with transformchurch.com and the
+// campus Instagram instead -- see lib/onboardingInbox.ts.
 
 export interface EmailAttachment {
   filename: string;
@@ -20,6 +23,9 @@ export interface SendEmailInput {
   replyTo?: string;
   text?: string;
   headers?: Record<string, string>;
+  // false sends the html as written, without the site's branded layout --
+  // for Onboarding chat replies, which should read like a personal email.
+  branded?: boolean;
 }
 
 export interface SendEmailResult {
@@ -187,7 +193,7 @@ export async function sendIndividualEmails(
   return results;
 }
 
-export async function sendEmail({ to, subject, html, attachments, from: fromOverride, replyTo, text, headers }: SendEmailInput): Promise<SendEmailResult> {
+export async function sendEmail({ to, subject, html, attachments, from: fromOverride, replyTo, text, headers, branded = true }: SendEmailInput): Promise<SendEmailResult> {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) return { sent: false, error: "RESEND_API_KEY is not configured" };
 
@@ -211,7 +217,7 @@ export async function sendEmail({ to, subject, html, attachments, from: fromOver
         from,
         to,
         subject,
-        html: brandEmailHtml(html),
+        html: branded ? brandEmailHtml(html) : html,
         ...(text ? { text } : {}),
         ...(replyTo ? { reply_to: replyTo } : {}),
         ...(headers && Object.keys(headers).length ? { headers } : {}),

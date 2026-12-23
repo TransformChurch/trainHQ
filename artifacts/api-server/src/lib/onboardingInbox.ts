@@ -433,12 +433,50 @@ export function chatFromHeader(chat: Pick<OnboardingChat, "address" | "senderNam
   return `${name} <${chat.address}@${inboxDomain()}>`;
 }
 
-function replyHtml(text: string, senderLabel: string): string {
+// Where people who email a chat are pointed: the church's public website
+// and the campus Instagram -- not this staff site.
+export const PUBLIC_SITE = "https://transformchurch.com";
+export function campusInstagram(location: string): string {
+  return location.trim().toLowerCase() === "lyndhurst" ? "transformchurch_lyndhurst" : "transformchurchnj";
+}
+
+// A staff reply as the person receives it: a plain, personal-looking email
+// (no logo, banner or buttons) signed by the person who wrote it, with a
+// note that they can simply reply.
+export function personalReply(input: {
+  text: string;
+  senderName: string;
+  chat: Pick<OnboardingChat, "team" | "location">;
+}): { html: string; text: string } {
+  const { text, senderName, chat } = input;
+  const location = chat.location.charAt(0).toUpperCase() + chat.location.slice(1);
+  const team = `${chat.team} Team, Transform Church ${location}`;
+  const instagram = campusInstagram(chat.location);
+  const name = senderName.trim() || `Transform Church ${chat.team}`;
   const paragraphs = text
     .split(/\n{2,}/)
-    .map((paragraph) => `<p style="margin:0 0 12px;">${escapeHtml(paragraph).replace(/\n/g, "<br>")}</p>`)
+    .map((paragraph) => `<p style="margin:0 0 14px;">${escapeHtml(paragraph).replace(/\n/g, "<br>")}</p>`)
     .join("");
-  return `${paragraphs}<p style="margin:16px 0 0;color:#6b7280;font-size:13px;">${escapeHtml(senderLabel)}</p>`;
+  const muted = "color:#6b7280;font-size:13px;";
+  const link = "color:#1d4ed8;";
+  const html = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;padding:16px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#111827;">
+<div style="max-width:600px;">
+${paragraphs}
+<p style="margin:20px 0 0;">${escapeHtml(name)}<br><span style="color:#4b5563;">${escapeHtml(team)}</span></p>
+<p style="margin:16px 0 0;${muted}">Have a question? Just reply to this email and it comes straight to our team.</p>
+<p style="margin:4px 0 0;${muted}"><a href="${PUBLIC_SITE}" style="${link}">transformchurch.com</a> &middot; Instagram <a href="https://instagram.com/${instagram}" style="${link}">@${instagram}</a></p>
+</div>
+</body></html>`;
+  const plain = `${text}
+
+${name}
+${team}
+
+Have a question? Just reply to this email and it comes straight to our team.
+transformchurch.com · Instagram @${instagram}`;
+  return { html, text: plain };
 }
 
 export interface SendResult {
@@ -478,7 +516,7 @@ export async function sendChatMessage(
   const references = buildReferences(chain, replyingTo);
   const messageId = newMessageId();
   const subject = lastAny ? replySubject(conversation.subject || lastAny.subject) : (conversation.subject.trim() || "Transform Church");
-  const senderLabel = `${[sender.firstName, sender.lastName].filter(Boolean).join(" ")} · ${chatLabel(chat)}`;
+  const reply = personalReply({ text, senderName: [sender.firstName, sender.lastName].filter(Boolean).join(" "), chat });
   const from = chatFromHeader(chat);
   const headers: Record<string, string> = { "Message-ID": messageId };
   if (replyingTo) headers["In-Reply-To"] = replyingTo;
@@ -488,8 +526,9 @@ export async function sendChatMessage(
     to: conversation.contactEmail,
     from,
     subject,
-    html: replyHtml(text, senderLabel),
-    text: `${text}\n\n${senderLabel}`,
+    html: reply.html,
+    text: reply.text,
+    branded: false,
     headers,
   });
 
