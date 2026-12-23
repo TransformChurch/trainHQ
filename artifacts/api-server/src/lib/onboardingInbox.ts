@@ -10,9 +10,9 @@
 //   we know, then the sender's address within the chat it was sent to. There
 //   is one conversation per person per chat, so the second rule alone keeps
 //   threads together even when a mail app drops the threading headers.
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import PostalMime from "postal-mime";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   db,
   onboardingChatMembersTable,
@@ -128,7 +128,7 @@ export function unwrapLines(text: string): string {
 // trimming would leave nothing (e.g. someone typed below the quote).
 const INLINE_IMAGE_PLACEHOLDER = /^\s*\[(?:signature\s*image|image(?::[^\]]*)?|cid:[^\]]*|inline image[^\]]*)\]\s*$/i;
 
-export function cleanReplyText(text: string): string {
+export function cleanReplyText(text: string, keepWhenEmpty = true): string {
   const normalized = text.replace(/\r\n?/g, "\n");
   const cutPatterns = [
     // Gmail / Apple Mail: "On Mon, Dec 22, 2026 at 3:14 PM Jane <jane@x.com> wrote:" (may wrap onto two lines)
@@ -155,7 +155,7 @@ export function cleanReplyText(text: string): string {
   const signOff = /^\s*(sent from my (iphone|ipad|android|samsung|mobile)[^\n]*|get outlook for (ios|android)[^\n]*|sent from (mail|yahoo mail|outlook) for [^\n]*)\s*$/i;
   while (lines.length && (signOff.test(lines[lines.length - 1]) || !lines[lines.length - 1].trim())) lines.pop();
   const cleaned = lines.join("\n").trim();
-  return cleaned || normalized.trim();
+  return cleaned || (keepWhenEmpty ? normalized.trim() : "");
 }
 
 export function previewOf(text: string, length = 140): string {
@@ -217,6 +217,8 @@ export interface InboundEnvelope {
 
 export type InboundResult =
   | { status: "filed"; chatId: number; conversationId: number; messageId: number; kind: InboundKind; notified: number }
+  | { status: "relayed"; conversationId: number; messageId: number; sent: boolean }
+  | { status: "relay_refused"; reason: string }
   | { status: "duplicate"; conversationId: number; messageId: number }
   | { status: "unknown_address" };
 
@@ -254,6 +256,133 @@ async function findConversationForInbound(
   return rows[0] ?? null;
 }
 
+// ---------------------------------------------------------------------------
+// Leader replies by email (2026-12-23)
+//
+// Each "Reply waiting" alert has a Reply-To address for that one
+// conversation: <chat>+r<conversationId>-<code>@domain, where the code is an
+// HMAC only the server can make. A reply sent there is posted to the chat
+// and emailed to the person, exactly like a reply typed on the site -- but
+// only when (1) the code is right, (2) the sender is on the chat's access
+// list or is an admin, (3) Cloudflare's own Authentication-Results header
+// shows the sender's domain signed it (DKIM or DMARC pass), and (4) it isn't
+// an auto-reply. Otherwise nothing is sent.
+
+const ALERT_REPLY_MARKER = "Reply above this line to answer them";
+
+function relaySecret(): string {
+  return process.env.AUTH_JWT_SECRET || process.env.WEEKLY_PULSE_RUN_SECRET || "";
+}
+
+export function relayCode(chatId: number, conversationId: number): string | null {
+  const secret = relaySecret();
+  if (!secret) return null;
+  return createHmac("sha256", secret).update(`onboarding-relay:${chatId}:${conversationId}`).digest("hex").slice(0, 16);
+}
+
+export function relayAddress(chat: Pick<OnboardingChat, "id" | "address">, conversationId: number): string | null {
+  const code = relayCode(chat.id, conversationId);
+  return code ? `${chat.address}+r${conversationId}-${code}@${inboxDomain()}` : null;
+}
+
+export function parseRelayTag(recipient: string): { conversationId: number; code: string } | null {
+  const match = /^\s*<?[^@<>\s+]+\+r(\d+)-([0-9a-f]{16})@/i.exec(recipient);
+  return match ? { conversationId: Number(match[1]), code: match[2].toLowerCase() } : null;
+}
+
+function codesMatch(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+// Reads the Authentication-Results header Cloudflare puts at the top of every
+// email it receives. headers must hold the topmost copy of each header (a
+// sender can add fake ones lower down, never above Cloudflare's).
+export function senderAuthenticated(headers: Record<string, string>, fromAddress: string): boolean {
+  const results = (headers["authentication-results"] ?? "").replace(/\s+/g, " ").toLowerCase();
+  if (!results.startsWith("mx.cloudflare.net")) return false;
+  const domain = fromAddress.split("@")[1]?.toLowerCase() ?? "";
+  if (!domain) return false;
+  const aligned = (d: string) => d === domain || domain.endsWith(`.${d}`) || d.endsWith(`.${domain}`);
+  const dmarc = /dmarc=pass header\.from=([a-z0-9.-]+)/.exec(results);
+  if (dmarc && aligned(dmarc[1])) return true;
+  for (const dkim of results.matchAll(/dkim=pass header\.d=([a-z0-9.-]+)/g)) {
+    if (aligned(dkim[1])) return true;
+  }
+  return false;
+}
+
+// The leader's new text, without the quoted alert. Cut at the alert's own
+// marker or heading too, in case a mail app quotes it without the usual
+// "On ... wrote:" line.
+export function cleanLeaderReply(text: string): string {
+  let cut = text.length;
+  for (const marker of [ALERT_REPLY_MARKER, "is waiting for a reply", "Reply waiting in "]) {
+    const index = text.indexOf(marker);
+    // From the start of that line, so "— Reply above this line —" goes whole.
+    if (index >= 0) cut = Math.min(cut, text.lastIndexOf("\n", index) + 1);
+  }
+  const lines = cleanReplyText(text.slice(0, cut), false).split("\n");
+  // Drop a leftover divider line ("-----", "_____") above the cut.
+  while (lines.length && /^[\s\-_=]*$/.test(lines[lines.length - 1])) lines.pop();
+  const cleaned = lines.join("\n").trim();
+  // Never pass on anything that still looks like the alert.
+  if (!cleaned || /transformchurch\.app\/onboarding|Questions they asked|Suggested next step/i.test(cleaned)) return "";
+  return cleaned;
+}
+
+async function relayLeaderReply(input: {
+  chat: OnboardingChat;
+  conversationId: number;
+  code: string;
+  fromAddress: string;
+  fromName: string;
+  headers: Record<string, string>;
+  kind: InboundKind;
+  fullText: string;
+  rawKey?: string;
+}): Promise<InboundResult> {
+  const { chat, conversationId, code, fromAddress, fromName, headers, kind, fullText, rawKey } = input;
+  const expected = relayCode(chat.id, conversationId);
+  if (!expected || !codesMatch(code, expected)) return { status: "relay_refused", reason: "bad code" };
+  const conversation = (await db.select().from(onboardingConversationsTable)
+    .where(and(eq(onboardingConversationsTable.id, conversationId), eq(onboardingConversationsTable.chatId, chat.id))).limit(1))[0];
+  if (!conversation) return { status: "relay_refused", reason: "no such conversation" };
+  if (kind !== "message") return { status: "relay_refused", reason: `ignored ${kind}` };
+
+  const user = (await db.select().from(usersTable).where(sql`lower(${usersTable.email}) = ${fromAddress}`).limit(1))[0];
+  const member = (await db.select().from(onboardingChatMembersTable)
+    .where(and(eq(onboardingChatMembersTable.chatId, chat.id), eq(onboardingChatMembersTable.email, fromAddress))).limit(1))[0];
+  if (!member && user?.role !== "admin") return { status: "relay_refused", reason: "sender not on this chat" };
+  if (!senderAuthenticated(headers, fromAddress)) return { status: "relay_refused", reason: "sender not authenticated" };
+
+  // A retry of the same email (same saved copy) is sent only once.
+  if (rawKey) {
+    const already = (await db.select({ id: onboardingMessagesTable.id }).from(onboardingMessagesTable)
+      .where(and(eq(onboardingMessagesTable.rawKey, rawKey), eq(onboardingMessagesTable.direction, "out"))).limit(1))[0];
+    if (already) return { status: "relayed", conversationId, messageId: already.id, sent: true };
+  }
+
+  const text = cleanLeaderReply(fullText);
+  const [firstName, ...rest] = (fromName || fromAddress.split("@")[0]).split(/\s+/);
+  const sender = user
+    ? { id: user.id, firstName: user.firstName, lastName: user.lastName }
+    : { id: null, firstName: firstName ?? "", lastName: rest.join(" ") };
+  if (!text) {
+    await sendEmail({
+      to: fromAddress,
+      subject: `Your reply to ${conversation.contactName || conversation.contactEmail} wasn't sent`,
+      html: `<p>We couldn't find your message above the quoted alert, so nothing was sent to ${escapeHtml(conversation.contactName || conversation.contactEmail)}.</p>
+        <p>Type your reply at the top of the email, or answer on the Onboarding page.</p>
+        ${emailButton(`Open the ${chatLabel(chat)} chat`, chatLink(chat.id, conversation.id))}`,
+    });
+    return { status: "relay_refused", reason: "no reply text" };
+  }
+  const result = await sendChatMessage(chat, conversation, text, sender, rawKey);
+  return { status: "relayed", conversationId, messageId: result.messageId, sent: result.sent };
+}
+
 export function isInlineImage(attachment: { disposition?: string | null; contentId?: string | null; mimeType?: string | null }): boolean {
   const image = (attachment.mimeType ?? "").toLowerCase().startsWith("image/");
   return image && (attachment.disposition === "inline" || Boolean(attachment.contentId));
@@ -283,6 +412,11 @@ export async function fileInboundEmail(raw: ArrayBuffer | Uint8Array | string, e
     filename: attachment.filename ?? "attachment",
     size: typeof attachment.content === "string" ? attachment.content.length : attachment.content.byteLength,
   }));
+
+  const relay = parseRelayTag(envelope.to);
+  if (relay) {
+    return relayLeaderReply({ chat, conversationId: relay.conversationId, code: relay.code, fromAddress, fromName, headers, kind, fullText, rawKey: envelope.rawKey });
+  }
 
   // Cloudflare can deliver the same email twice (a retry after a timeout).
   if (messageId) {
@@ -365,8 +499,10 @@ export function buildAlertEmail(input: {
   waiting: string[];
   summary: WaitingSummary;
   attachmentCount: number;
+  // Where a reply to the alert goes (see relayAddress); null turns that off.
+  replyTo?: string | null;
 }): { subject: string; html: string } {
-  const { chat, conversation, waiting, summary, attachmentCount } = input;
+  const { chat, conversation, waiting, summary, attachmentCount, replyTo = null } = input;
   const name = conversation.contactName || conversation.contactEmail;
   const label = chatLabel(chat);
   const link = chatLink(chat.id, conversation.id);
@@ -377,10 +513,12 @@ export function buildAlertEmail(input: {
     ? `<ul style="margin:0;padding-left:20px;">${summary.questions.map((question) => `<li style="margin:0 0 4px;">${escapeHtml(question)}</li>`).join("")}</ul>`
     : `<p style="margin:0;color:#6b7280;">No direct questions.</p>`;
   const html = `
+    ${replyTo ? `<p style="margin:0 0 16px;font-size:12px;color:#9ca3af;">— ${ALERT_REPLY_MARKER} —</p>` : ""}
     <h2 style="margin:0 0 6px;">${escapeHtml(name)} is waiting for a reply</h2>
     <p style="margin:0 0 4px;">Chat: <strong>${escapeHtml(label)}</strong></p>
     <p style="margin:0 0 4px;color:#6b7280;">From ${escapeHtml(conversation.contactEmail)} to ${escapeHtml(chat.address)}@${escapeHtml(inboxDomain())}</p>
     ${waiting.length > 1 ? `<p style="margin:0;color:#6b7280;">${waiting.length} messages are waiting.</p>` : ""}
+    ${replyTo ? `<p style="margin:16px 0 0;padding:12px 16px;background:#f3f4f6;border-radius:10px;"><strong>Just reply to this email to answer ${escapeHtml(name)}.</strong> Your reply is sent to them from ${escapeHtml(chat.address)}@${escapeHtml(inboxDomain())} and saved in the chat. Or open the chat:</p>` : ""}
     ${emailButton(`Open the ${label} chat`, link)}
     <p style="${heading}">Questions they asked</p>
     ${questions}
@@ -391,7 +529,7 @@ export function buildAlertEmail(input: {
     ${attachmentCount ? `<p style="margin:8px 0 0;color:#6b7280;">Includes ${attachmentCount} attachment${attachmentCount === 1 ? "" : "s"}.</p>` : ""}
     <p style="margin:20px 0 0;font-size:13px;color:#6b7280;">
       ${summary.source === "ai" ? "The questions and next step were summarized automatically. Read the full message before replying." : "Questions were pulled from the message automatically."}
-      Reply on the Onboarding page so the answer comes from ${escapeHtml(chat.address)}@${escapeHtml(inboxDomain())}:
+      ${replyTo ? "Replies to this email and replies on the Onboarding page are both sent from" : "Reply on the Onboarding page so the answer comes from"} ${escapeHtml(chat.address)}@${escapeHtml(inboxDomain())}:
       <a href="${escapeHtml(link)}" style="color:#0a0a0a;">${escapeHtml(link)}</a>
     </p>
   `;
@@ -427,10 +565,11 @@ async function notifyChatMembers(
   if (!members.length) return 0;
   const waiting = await waitingMessages(conversation.id);
   const summary = await summarizeWaiting({ chatLabel: chatLabel(chat), contactName: conversation.contactName || conversation.contactEmail, messages: waiting });
-  const { subject, html } = buildAlertEmail({ chat, conversation, waiting, summary, attachmentCount });
+  const replyTo = relayAddress(chat, conversation.id);
+  const { subject, html } = buildAlertEmail({ chat, conversation, waiting, summary, attachmentCount, replyTo });
   let sent = 0;
   for (const member of members) {
-    const result = await sendEmail({ to: member.email, subject, html });
+    const result = await sendEmail({ to: member.email, subject, html, ...(replyTo ? { replyTo } : {}) });
     if (result.sent) sent += 1;
   }
   return sent;
@@ -487,7 +626,10 @@ export async function sendChatMessage(
   chat: OnboardingChat,
   conversation: OnboardingConversation,
   text: string,
-  sender: Pick<User, "id" | "firstName" | "lastName">,
+  // id is null for someone on the chat's list who has no site account yet.
+  sender: { id: string | null; firstName: string; lastName: string },
+  // For a reply that came in by email: where that email is saved.
+  rawKey?: string,
 ): Promise<SendResult> {
   const history = await db
     .select({
@@ -543,6 +685,7 @@ export async function sendChatMessage(
       inReplyTo: replyingTo,
       references: references || null,
       sentByUserId: sender.id,
+      rawKey: rawKey ?? null,
       sendStatus: result.sent ? "sent" : "failed",
       sendError: result.sent ? null : result.error ?? "Sending failed.",
       createdAt: now,
@@ -587,6 +730,8 @@ export async function listMessages(conversationId: number) {
       trimmed: message.direction === "in" && message.fullText.trim() !== message.body.trim(),
       attachments,
       sentBy: message.direction === "out" ? [senderFirstName, senderLastName].filter(Boolean).join(" ") : null,
+      // A leader's reply that came in by email (see relayLeaderReply).
+      viaEmail: message.direction === "out" && Boolean(message.rawKey),
       sendStatus: message.sendStatus,
       sendError: message.sendError,
       createdAt: message.createdAt,

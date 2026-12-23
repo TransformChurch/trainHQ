@@ -15,6 +15,12 @@ import {
   unwrapLines,
   personalReply,
   isInlineImage,
+  relayAddress,
+  relayCode,
+  parseRelayTag,
+  senderAuthenticated,
+  cleanLeaderReply,
+  buildAlertEmail,
 } from "./onboardingInbox";
 
 test("chat addresses are normalized and validated", () => {
@@ -146,3 +152,60 @@ test("signature-image placeholders and inline pictures are left out", () => {
   assert.equal(isInlineImage({ mimeType: "image/jpeg", disposition: "attachment", contentId: null }), false);
   assert.equal(isInlineImage({ mimeType: "application/pdf", disposition: "inline", contentId: "<y>" }), false);
 });
+
+test("each conversation gets its own reply-by-email address that can't be guessed", () => {
+  process.env.AUTH_JWT_SECRET = "test-secret";
+  process.env.ONBOARDING_EMAIL_DOMAIN = "";
+  const address = relayAddress({ id: 21, address: "production.lyndhurst" }, 12)!;
+  assert.match(address, /^production\.lyndhurst\+r12-[0-9a-f]{16}@transformchurch\.app$/);
+  const tag = parseRelayTag(address)!;
+  assert.equal(tag.conversationId, 12);
+  assert.equal(tag.code, relayCode(21, 12));
+  assert.notEqual(relayCode(21, 13), relayCode(21, 12));
+  assert.notEqual(relayCode(22, 12), relayCode(21, 12));
+  assert.equal(parseRelayTag("production.lyndhurst@transformchurch.app"), null);
+  assert.equal(parseRelayTag("production.lyndhurst+signup@transformchurch.app"), null);
+  assert.equal(chatAddressFromRecipient(address), "production.lyndhurst");
+});
+
+test("a leader's reply is trusted only when Cloudflare saw their domain sign it", () => {
+  const ok = { "authentication-results": "mx.cloudflare.net; dkim=pass header.d=transformchurch.com header.s=google; dmarc=pass header.from=transformchurch.com policy.dmarc=none; spf=none" };
+  assert.equal(senderAuthenticated(ok, "andrew@transformchurch.com"), true);
+  const dkimOnly = { "authentication-results": "mx.cloudflare.net; dkim=pass header.d=gmail.com header.s=20230601; dmarc=none" };
+  assert.equal(senderAuthenticated(dkimOnly, "kim@gmail.com"), true);
+  assert.equal(senderAuthenticated(dkimOnly, "kim@transformchurch.com"), false, "signed by someone else's domain");
+  assert.equal(senderAuthenticated({ "authentication-results": "mx.cloudflare.net; dkim=fail; dmarc=fail header.from=transformchurch.com" }, "andrew@transformchurch.com"), false);
+  assert.equal(senderAuthenticated({ "authentication-results": "evil.example; dkim=pass header.d=transformchurch.com" }, "andrew@transformchurch.com"), false);
+  assert.equal(senderAuthenticated({}, "andrew@transformchurch.com"), false);
+});
+
+test("only the leader's new text is taken from a reply to the alert", () => {
+  const gmail = "Park in the back lot!\n\nOn Wed, Dec 23, 2026 at 1:10 PM Transform Church <Reporting@transformchurch.app> wrote:\n> — Reply above this line to answer them —\n> Jane Doe is waiting for a reply";
+  assert.equal(cleanLeaderReply(gmail), "Park in the back lot!");
+  const noQuoteMarkers = "Park in the back lot!\n\n— Reply above this line to answer them —\nJane Doe is waiting for a reply\nChat: Production · Lyndhurst";
+  assert.equal(cleanLeaderReply(noQuoteMarkers), "Park in the back lot!");
+  const outlook = "Park in the back lot!\n\nThank you,\n\n[signatureImage]\n________________________________\nFrom: Transform Church <Reporting@transformchurch.app>\nSent: Wednesday\nTo: andrew\nSubject: Reply waiting";
+  assert.equal(cleanLeaderReply(outlook), "Park in the back lot!\n\nThank you,");
+  assert.equal(cleanLeaderReply("\n\nOn Wed, Dec 23 Transform Church wrote:\n> Jane Doe is waiting for a reply"), "");
+  assert.equal(cleanLeaderReply("See https://transformchurch.app/onboarding?chat=1"), "", "never forwards alert links");
+});
+
+test("the alert says the leader can just reply, and marks where to type", () => {
+  const { html } = buildAlertEmailForTest("production.lyndhurst+r12-0123456789abcdef@transformchurch.app");
+  assert.ok(html.includes("— Reply above this line to answer them —"));
+  assert.ok(html.includes("Just reply to this email to answer Jane Doe."));
+  const without = buildAlertEmailForTest(null).html;
+  assert.ok(!without.includes("Reply above this line"));
+  assert.ok(!without.includes("Just reply to this email"));
+});
+
+function buildAlertEmailForTest(replyTo: string | null) {
+  return buildAlertEmail({
+    chat: { id: 21, team: "Production", location: "lyndhurst", address: "production.lyndhurst" },
+    conversation: { id: 12, contactEmail: "jane.doe@gmail.com", contactName: "Jane Doe" },
+    waiting: ["Is there parking?"],
+    summary: { questions: ["Is there parking?"], nextStep: "Answer their question.", source: "auto" },
+    attachmentCount: 0,
+    replyTo,
+  });
+}

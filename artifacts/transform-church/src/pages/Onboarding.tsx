@@ -51,6 +51,7 @@ type Message = {
   trimmed: boolean;
   attachments: { filename: string; size: number }[];
   sentBy: string | null;
+  viaEmail?: boolean;
   sendStatus: "sent" | "failed" | null;
   sendError: string | null;
   createdAt: string;
@@ -486,7 +487,7 @@ function Thread({ chat, conversation, messages, onBack, onSent, onToast }: {
                   </div>
                 )}
                 <div className={cn("mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground", mine && "justify-end")}>
-                  {mine && message.sentBy && <span>{message.sentBy}</span>}
+                  {mine && (message.sentBy || message.viaEmail) && <span>{[message.sentBy, message.viaEmail ? "by email" : ""].filter(Boolean).join(" · ")}</span>}
                   <span>{formatFullTime(message.createdAt)}</span>
                   {message.trimmed && (
                     <button type="button" className="underline hover:text-foreground" onClick={() => toggle(message.id)}>
