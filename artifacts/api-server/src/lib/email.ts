@@ -3,8 +3,7 @@
 // (logo header + footer with a link to the website). Callers pass only their
 // message body. The one exception is Onboarding chat replies to people
 // outside the church staff (branded: false): those read like a personal
-// email and carry their own signature with transformchurch.com and the
-// campus Instagram instead -- see lib/onboardingInbox.ts.
+// email, signed by the staff member -- see lib/onboardingInbox.ts.
 
 export interface EmailAttachment {
   filename: string;

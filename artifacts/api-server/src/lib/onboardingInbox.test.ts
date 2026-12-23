@@ -14,7 +14,6 @@ import {
   suggestedChatAddress,
   unwrapLines,
   personalReply,
-  campusInstagram,
   isInlineImage,
 } from "./onboardingInbox";
 
@@ -127,23 +126,14 @@ test("hard-wrapped lines from Gmail are joined back into sentences", () => {
   assert.equal(unwrapLines(quote), quote);
 });
 
-test("replies to people read like a personal email pointing to the public site and campus Instagram", () => {
-  const lyndhurst = personalReply({ text: "Hi Jane!\n\nSee you Sunday.", senderName: "Dana Director", chat: { team: "Production", location: "lyndhurst" } });
-  assert.ok(lyndhurst.html.includes("<p style=\"margin:0 0 14px;\">Hi Jane!</p>"));
-  assert.ok(lyndhurst.html.includes("Dana Director<br>"));
-  assert.ok(lyndhurst.html.includes("Production Team, Transform Church Lyndhurst"));
-  assert.ok(lyndhurst.html.includes("Just reply to this email"));
-  assert.ok(lyndhurst.html.includes("https://transformchurch.com"));
-  assert.ok(lyndhurst.html.includes("@transformchurch_lyndhurst"));
-  assert.ok(!lyndhurst.html.includes("transformchurch.app"), "no link to the staff site");
-  assert.ok(!lyndhurst.html.includes("<img"), "no logo or banner");
-  assert.ok(lyndhurst.text.startsWith("Hi Jane!\n\nSee you Sunday.\n\nDana Director\nProduction Team, Transform Church Lyndhurst"));
-
-  const rutherford = personalReply({ text: "Welcome!", senderName: "Kim Lee", chat: { team: "Kids", location: "rutherford" } });
-  assert.ok(rutherford.html.includes("@transformchurchnj"));
-  assert.ok(!rutherford.html.includes("transformchurch_lyndhurst"));
-  assert.equal(campusInstagram("Lyndhurst"), "transformchurch_lyndhurst");
-  assert.equal(campusInstagram("rutherford"), "transformchurchnj");
+test("replies to people read like a personal email: message, name and team, nothing else", () => {
+  const reply = personalReply({ text: "Hi Jane!\n\nSee you Sunday.", senderName: "Dana Director", chat: { team: "Production", location: "lyndhurst" } });
+  assert.ok(reply.html.includes("<p style=\"margin:0 0 14px;\">Hi Jane!</p>"));
+  assert.ok(reply.html.includes("Dana Director<br>"));
+  assert.ok(reply.html.includes("Production Team, Transform Church Lyndhurst"));
+  assert.ok(!reply.html.includes("<a "), "no links");
+  assert.ok(!reply.html.includes("<img"), "no logo or banner");
+  assert.equal(reply.text, "Hi Jane!\n\nSee you Sunday.\n\nDana Director\nProduction Team, Transform Church Lyndhurst");
 });
 
 test("signature-image placeholders and inline pictures are left out", () => {
