@@ -9,7 +9,7 @@
 // Default (no row saved yet) is admin-only, which matches the previous
 // behavior of both tools.
 import { db, settingsTable, usersTable, type User } from "@workspace/db";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 
 export const TOOL_KEYS = ["reporting", "messaging", "engagement"] as const;
 export type ToolKey = (typeof TOOL_KEYS)[number];
@@ -48,15 +48,26 @@ export function userHasToolAccess(user: Pick<User, "id" | "role">, config: ToolA
   return config.userIds.includes(user.id);
 }
 
-export async function getToolAccessConfig(tool: ToolKey): Promise<ToolAccessConfig> {
-  const rows = await db.select().from(settingsTable).where(eq(settingsTable.key, settingKey(tool))).limit(1);
-  if (!rows[0]) return { roles: [], userIds: [] };
+function parseConfig(value: string | undefined): ToolAccessConfig {
+  if (value === undefined) return { roles: [], userIds: [] };
   try {
-    return normalizeToolAccessConfig(JSON.parse(rows[0].value));
+    return normalizeToolAccessConfig(JSON.parse(value));
   } catch {
     // A corrupt value fails closed to admin-only.
     return { roles: [], userIds: [] };
   }
+}
+
+export async function getToolAccessConfig(tool: ToolKey): Promise<ToolAccessConfig> {
+  const rows = await db.select().from(settingsTable).where(eq(settingsTable.key, settingKey(tool))).limit(1);
+  return parseConfig(rows[0]?.value);
+}
+
+// Every tool's config in one query.
+export async function getAllToolAccessConfigs(): Promise<Record<ToolKey, ToolAccessConfig>> {
+  const rows = await db.select().from(settingsTable).where(inArray(settingsTable.key, TOOL_KEYS.map(settingKey)));
+  const byKey = new Map(rows.map((row) => [row.key, row.value]));
+  return Object.fromEntries(TOOL_KEYS.map((tool) => [tool, parseConfig(byKey.get(settingKey(tool)))])) as Record<ToolKey, ToolAccessConfig>;
 }
 
 export async function setToolAccessConfig(tool: ToolKey, config: ToolAccessConfig): Promise<ToolAccessConfig> {

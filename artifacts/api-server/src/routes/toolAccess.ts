@@ -3,12 +3,12 @@ import { getAuth } from "../middlewares/auth";
 import { getDbUser, requireAdmin } from "../middlewares/requireAuth";
 import {
   TOOL_KEYS,
-  canUserAccessTool,
-  getToolAccessConfig,
+  getAllToolAccessConfigs,
   isToolKey,
   listUsersForAccessPicker,
   normalizeToolAccessConfig,
   setToolAccessConfig,
+  userHasToolAccess,
 } from "../lib/toolAccess";
 
 const router: IRouter = Router();
@@ -25,7 +25,8 @@ router.get("/me", async (req, res) => {
   try {
     const user = await getDbUser(auth.userId);
     const result: Record<string, boolean> = {};
-    for (const tool of TOOL_KEYS) result[tool] = user ? await canUserAccessTool(user, tool) : false;
+    const configs = user && user.role !== "admin" ? await getAllToolAccessConfigs() : null;
+    for (const tool of TOOL_KEYS) result[tool] = !!user && (!configs || userHasToolAccess(user, configs[tool]));
     res.json(result);
   } catch (err) {
     req.log.error({ err }, "tool access lookup failed");
@@ -39,9 +40,8 @@ export const adminToolAccessRouter: IRouter = Router();
 
 adminToolAccessRouter.get("/", requireAdmin, async (req, res) => {
   try {
-    const tools: Record<string, Awaited<ReturnType<typeof getToolAccessConfig>>> = {};
-    for (const tool of TOOL_KEYS) tools[tool] = await getToolAccessConfig(tool);
-    res.json({ tools, users: await listUsersForAccessPicker() });
+    const [tools, users] = await Promise.all([getAllToolAccessConfigs(), listUsersForAccessPicker()]);
+    res.json({ tools, users });
   } catch (err) {
     req.log.error({ err }, "tool access config load failed");
     res.status(500).json({ error: "Internal server error" });

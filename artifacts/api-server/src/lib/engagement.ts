@@ -412,9 +412,11 @@ export async function loadEngagementContext(
 ): Promise<EngagementContext> {
   const keys = resolveFieldKeys(settings.fields, synced);
   const ids = [...new Set(personIds.filter(Boolean))];
-  const tcCollege = await loadTcCollegePeople(settings.dashboard.items, asOf);
   const { loadFormSubmitters } = await import("./engagementForms");
-  const submitters = await loadFormSubmitters(ids, settings.excludedFormIds);
+  const [tcCollege, submitters] = await Promise.all([
+    loadTcCollegePeople(settings.dashboard.items, asOf),
+    loadFormSubmitters(ids, settings.excludedFormIds),
+  ]);
   const flags = new Map<string, PersonFlags>();
   for (let index = 0; index < ids.length; index += CHUNK) {
     const rows = await db.select({ personId: peopleProfilesTable.personId, fields: peopleProfilesTable.fields })

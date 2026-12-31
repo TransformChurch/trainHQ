@@ -1,4 +1,3 @@
-import { PDFParse } from "pdf-parse";
 import { db, documentsTable, type Document } from "@workspace/db";
 import { and, eq, isNull, lt, ne, or, sql } from "drizzle-orm";
 
@@ -54,6 +53,9 @@ export async function indexDocumentPdf(document: Document): Promise<void> {
     if (bytes.byteLength > MAX_PDF_BYTES) throw new Error("PDF is too large to index");
     if (new TextDecoder().decode(bytes.slice(0, 5)) !== "%PDF-") throw new Error("Drive response is not a PDF");
 
+    // Loaded only when there is a PDF to read: it pulls in a whole PDF and
+    // graphics engine, which used to slow down every API start.
+    const { PDFParse } = await import("pdf-parse");
     const parser = new PDFParse({ data: bytes });
     const parsed = await parser.getText();
     await parser.destroy();
@@ -119,7 +121,9 @@ export function startDocumentPdfIndexer() {
   if (indexerStarted) return;
   indexerStarted = true;
   runDocumentPdfIndexerSafely();
-  const timer = setInterval(runDocumentPdfIndexerSafely, 60_000);
+  // Uploads and edits start the indexer right away (queueDocumentPdfIndexing);
+  // this only picks up retries, which wait RETRY_DELAY_MS anyway.
+  const timer = setInterval(runDocumentPdfIndexerSafely, RETRY_DELAY_MS);
   timer.unref();
 }
 

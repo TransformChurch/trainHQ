@@ -301,11 +301,11 @@ async function weeksAttended(personId: string, items: TrackedItem[], since: stri
 export type LoadedPerson = { facts: PersonGrowthFacts; syncedAt: Date | null; found: boolean };
 
 export async function loadPersonGrowthFacts(personId: string, items: TrackedItem[], transformWeeks: number, asOf: string): Promise<LoadedPerson> {
-  const [profile] = await db.select({ fields: peopleProfilesTable.fields, syncedAt: peopleProfilesTable.syncedAt, removedAt: peopleProfilesTable.removedAt })
-    .from(peopleProfilesTable)
-    .where(eq(peopleProfilesTable.personId, personId))
-    .limit(1);
-  const [transformWeeksAttended, tcCollegeWeeksAttended] = await Promise.all([
+  const [[profile], transformWeeksAttended, tcCollegeWeeksAttended] = await Promise.all([
+    db.select({ fields: peopleProfilesTable.fields, syncedAt: peopleProfilesTable.syncedAt, removedAt: peopleProfilesTable.removedAt })
+      .from(peopleProfilesTable)
+      .where(eq(peopleProfilesTable.personId, personId))
+      .limit(1),
     weeksAttended(personId, items.filter((item) => item.role === "transform"), shiftDate(asOf, -7 * transformWeeks)),
     weeksAttended(personId, items.filter((item) => item.role === "tc_college"), shiftDate(asOf, -7 * TC_COLLEGE_LOOKBACK_WEEKS)),
   ]);

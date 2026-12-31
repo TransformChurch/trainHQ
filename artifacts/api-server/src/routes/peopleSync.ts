@@ -15,7 +15,7 @@
 // a column never needs a migration.
 import { Router, type IRouter, type Request, type Response } from "express";
 import { db, peopleProfilesTable, settingsTable } from "@workspace/db";
-import { and, asc, count, eq, isNotNull, isNull, lt, max, sql } from "drizzle-orm";
+import { and, asc, count, eq, isNull, lt, sql } from "drizzle-orm";
 import { requireAdmin } from "../middlewares/requireAuth";
 import { logger } from "../lib/logger";
 import {
@@ -249,18 +249,31 @@ export async function runPeopleSync(
   } finally {
     run.finishedAt = new Date().toISOString();
     syncRunning = false;
+    summaryCache = null;
     await saveRun(run).catch((error) => logger.error({ err: error }, "Failed to save people sync status"));
   }
   return run;
 }
 
-async function profileSummary() {
+// Counting reads the whole 40,000-person table, and the card asks every few
+// seconds during a pull. The numbers only change during a sync, so they're
+// kept until the next one ends (and refreshed every 30 seconds while it runs).
+type ProfileSummary = { people: number; removed: number; lastSyncedAt: Date | null };
+let summaryCache: { value: ProfileSummary; at: number } | null = null;
+const SUMMARY_IDLE_MS = 10 * 60_000;
+const SUMMARY_RUNNING_MS = 30_000;
+
+async function profileSummary(): Promise<ProfileSummary> {
+  if (summaryCache && Date.now() - summaryCache.at < (syncRunning ? SUMMARY_RUNNING_MS : SUMMARY_IDLE_MS)) return summaryCache.value;
   const [row] = await db.select({
-    people: count(),
-    lastSyncedAt: max(peopleProfilesTable.syncedAt),
-  }).from(peopleProfilesTable).where(isNull(peopleProfilesTable.removedAt));
-  const [removed] = await db.select({ removed: count() }).from(peopleProfilesTable).where(isNotNull(peopleProfilesTable.removedAt));
-  return { people: row?.people ?? 0, removed: removed?.removed ?? 0, lastSyncedAt: row?.lastSyncedAt ?? null };
+    total: count(),
+    people: sql<number>`(count(*) filter (where ${peopleProfilesTable.removedAt} is null))::int`,
+    lastSyncedAt: sql<Date | null>`max(${peopleProfilesTable.syncedAt}) filter (where ${peopleProfilesTable.removedAt} is null)`.mapWith(peopleProfilesTable.syncedAt),
+  }).from(peopleProfilesTable);
+  const people = row?.people ?? 0;
+  const value = { people, removed: (row?.total ?? 0) - people, lastSyncedAt: row?.lastSyncedAt ?? null };
+  summaryCache = { value, at: Date.now() };
+  return value;
 }
 
 // ── GET /api/people-sync/settings ───────────────────────────────────────────

@@ -38,12 +38,11 @@ async function loadConfig() {
 router.get("/me", requireAuth, async (req, res) => {
   try {
     const auth = getAuth(req);
-    const user = await getDbUser(auth!.userId!);
+    const [user, { settings, engagement, keys, baptizedKey, sources }] = await Promise.all([getDbUser(auth!.userId!), loadConfig()]);
     if (!user) {
       res.status(404).json({ error: "User not found" });
       return;
     }
-    const { settings, engagement, keys, baptizedKey, sources } = await loadConfig();
     if (!settings.showOnDashboard) {
       res.json({ visible: false });
       return;

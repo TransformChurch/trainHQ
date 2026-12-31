@@ -264,13 +264,15 @@ async function namesFor(personIds: string[]): Promise<Map<string, string>> {
 }
 
 export async function buildPeopleDashboard(tierList?: Tier): Promise<PeopleDashboard> {
-  const settings = await readEngagementSettings();
-  const synced = await syncedFields();
+  const [settings, synced, weekRows] = await Promise.all([
+    readEngagementSettings(),
+    syncedFields(),
+    db.selectDistinct({ weekStart: engagementPersonSnapshotsTable.weekStart })
+      .from(engagementPersonSnapshotsTable)
+      .orderBy(desc(engagementPersonSnapshotsTable.weekStart))
+      .limit(12),
+  ]);
   const keys = resolveFieldKeys(settings.fields, synced);
-  const weekRows = await db.selectDistinct({ weekStart: engagementPersonSnapshotsTable.weekStart })
-    .from(engagementPersonSnapshotsTable)
-    .orderBy(desc(engagementPersonSnapshotsTable.weekStart))
-    .limit(12);
   const weeks = weekRows.map((row) => row.weekStart);
   const base: PeopleDashboard = {
     weekStart: weeks[0] ?? null,
@@ -297,7 +299,11 @@ export async function buildPeopleDashboard(tierList?: Tier): Promise<PeopleDashb
     givingDate: engagementPersonSnapshotsTable.givingDate,
   }).from(engagementPersonSnapshotsTable).where(inArray(engagementPersonSnapshotsTable.weekStart, weeks));
   const byWeek = new Map<string, typeof recent>();
-  for (const row of recent) byWeek.set(row.weekStart, [...(byWeek.get(row.weekStart) ?? []), row]);
+  for (const row of recent) {
+    const list = byWeek.get(row.weekStart);
+    if (list) list.push(row);
+    else byWeek.set(row.weekStart, [row]);
+  }
   const current = byWeek.get(weeks[0]) ?? [];
   // Compare with the snapshot exactly one week earlier; a gap (a missed
   // Monday) means no flags rather than a misleading two-week jump.

@@ -95,27 +95,28 @@ export type Dashboard = {
 };
 
 export async function buildDashboard(weeks: number, now: Date = new Date()): Promise<Dashboard> {
-  const settings = await readEngagementSettings();
+  const [settings, synced, state] = await Promise.all([readEngagementSettings(), syncedFields(), readSyncState()]);
   const items = settings.dashboard.items;
   const lastWeek = addDays(weekStartFor(now.toISOString()), -7); // most recent full week
   const window = windowWeeks(lastWeek, weeks);
   const previousWindow = windowWeeks(addDays(lastWeek, -7 * weeks), weeks);
   const earliest = addDays(lastWeek, -7 * (Math.max(TREND_POINTS, 2 * weeks) + weeks));
-  const synced = await syncedFields();
-  const state = await readSyncState();
-  const masterList = items.some((item) => item.kind === "checkins_master" || item.kind === "group_master") ? (await readMasters()).masters : [];
-
-  const weekRows = items.length
-    ? await db.select().from(engagementWeeksTable).where(gte(engagementWeeksTable.weekStart, earliest))
-    : [];
-  const presenceRows = items.length
-    ? await db.select({
-      itemKind: engagementAttendanceTable.itemKind,
-      itemId: engagementAttendanceTable.itemId,
-      weekStart: engagementAttendanceTable.weekStart,
-      personId: engagementAttendanceTable.personId,
-    }).from(engagementAttendanceTable).where(gte(engagementAttendanceTable.weekStart, earliest))
-    : [];
+  const [masterList, weekRows, presenceRows] = await Promise.all([
+    items.some((item) => item.kind === "checkins_master" || item.kind === "group_master")
+      ? readMasters().then((state) => state.masters)
+      : [],
+    items.length
+      ? db.select().from(engagementWeeksTable).where(gte(engagementWeeksTable.weekStart, earliest))
+      : [],
+    items.length
+      ? db.select({
+        itemKind: engagementAttendanceTable.itemKind,
+        itemId: engagementAttendanceTable.itemId,
+        weekStart: engagementAttendanceTable.weekStart,
+        personId: engagementAttendanceTable.personId,
+      }).from(engagementAttendanceTable).where(gte(engagementAttendanceTable.weekStart, earliest))
+      : ([] as (PresenceRow & { itemKind: string; itemId: string })[]),
+  ]);
   const perItem = items.map((item) => ({
     item,
     weekRows: weekRows.filter((row) => row.itemKind === item.kind && row.itemId === item.id) as WeekRow[],
