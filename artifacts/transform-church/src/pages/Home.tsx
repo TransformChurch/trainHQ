@@ -1,7 +1,7 @@
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Video, BookOpen, Compass } from "lucide-react";
-import wordmark from "@assets/TC_Black_Wordmark_1782833324395.png";
+import wordmark from "@/assets/tc-wordmark.png";
 
 const features = [
   {

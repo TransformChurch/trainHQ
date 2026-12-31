@@ -1,0 +1,8 @@
+# Built files have a unique name per version, so browsers can reuse them
+# without asking first. An hour (not a year) on purpose: a missing file is
+# answered with the home page, and that must not stick if it is cached mid-deploy.
+/assets/*
+  Cache-Control: public, max-age=3600, stale-while-revalidate=604800
+
+/*.png
+  Cache-Control: public, max-age=86400

@@ -1,42 +1,45 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, Suspense, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Switch, Route, Redirect, Router as WouterRouter } from "wouter";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AppLayout } from "@/components/layout/AppLayout";
 import Home from "@/pages/Home";
-import Dashboard from "@/pages/Dashboard";
-import Tracks from "@/pages/Tracks";
-import TrackDetail from "@/pages/TrackDetail";
-import ModuleDetail from "@/pages/ModuleDetail";
-import WatchVideo from "@/pages/WatchVideo";
-import Queue from "@/pages/Queue";
-import History from "@/pages/History";
-import AdminDashboard from "@/pages/AdminDashboard";
-import AdminUsers from "@/pages/AdminUsers";
-import AdminContent from "@/pages/AdminContent";
-import AdminGrowthTracks from "@/pages/AdminGrowthTracks";
-import AdminSettings from "@/pages/AdminSettings";
-import Profile from "@/pages/Profile";
-import Groups from "@/pages/Groups";
-import Documents from "@/pages/Documents";
-import Wiki from "@/pages/Wiki";
-import WikiArticle from "@/pages/WikiArticle";
-import AdminWiki from "@/pages/AdminWiki";
-import Facilities from "@/pages/Facilities";
-import AdminFacilities from "@/pages/AdminFacilities";
-import Reporting from "@/pages/Reporting";
-import EngagementDashboard from "@/pages/EngagementDashboard";
-import ToolManagement from "@/pages/ToolManagement";
-import Messaging from "@/pages/Messaging";
-import Onboarding from "@/pages/Onboarding";
-import NotFound from "@/pages/not-found";
-import { useUpsertMe, useGetMe } from "@workspace/api-client-react";
+import { getGetMeQueryKey, useUpsertMe, useGetMe } from "@workspace/api-client-react";
 import { setAuthTokenGetter, setBaseUrl } from "@workspace/api-client-react";
 import { Button } from "@/components/ui/button";
 import { AlertCircle } from "lucide-react";
 import { SiteCopyProvider } from "@/lib/siteCopy";
 import { useToolAccess, type ToolKey } from "@/lib/toolAccess";
+import { lazyPage } from "@/lib/lazyPage";
+
+// Each page downloads the first time it is opened, not all of them up front.
+const Dashboard = lazyPage(() => import("@/pages/Dashboard"));
+const Tracks = lazyPage(() => import("@/pages/Tracks"));
+const TrackDetail = lazyPage(() => import("@/pages/TrackDetail"));
+const ModuleDetail = lazyPage(() => import("@/pages/ModuleDetail"));
+const WatchVideo = lazyPage(() => import("@/pages/WatchVideo"));
+const Queue = lazyPage(() => import("@/pages/Queue"));
+const History = lazyPage(() => import("@/pages/History"));
+const AdminDashboard = lazyPage(() => import("@/pages/AdminDashboard"));
+const AdminUsers = lazyPage(() => import("@/pages/AdminUsers"));
+const AdminContent = lazyPage(() => import("@/pages/AdminContent"));
+const AdminGrowthTracks = lazyPage(() => import("@/pages/AdminGrowthTracks"));
+const AdminSettings = lazyPage(() => import("@/pages/AdminSettings"));
+const Profile = lazyPage(() => import("@/pages/Profile"));
+const Groups = lazyPage(() => import("@/pages/Groups"));
+const Documents = lazyPage(() => import("@/pages/Documents"));
+const Wiki = lazyPage(() => import("@/pages/Wiki"));
+const WikiArticle = lazyPage(() => import("@/pages/WikiArticle"));
+const AdminWiki = lazyPage(() => import("@/pages/AdminWiki"));
+const Facilities = lazyPage(() => import("@/pages/Facilities"));
+const AdminFacilities = lazyPage(() => import("@/pages/AdminFacilities"));
+const Reporting = lazyPage(() => import("@/pages/Reporting"));
+const EngagementDashboard = lazyPage(() => import("@/pages/EngagementDashboard"));
+const ToolManagement = lazyPage(() => import("@/pages/ToolManagement"));
+const Messaging = lazyPage(() => import("@/pages/Messaging"));
+const Onboarding = lazyPage(() => import("@/pages/Onboarding"));
+const NotFound = lazyPage(() => import("@/pages/not-found"));
 
 // Audit finding 4.1 (High): no defaultOptions meant TanStack Query's own
 // default staleTime of 0 applied everywhere, so every remount of a
@@ -282,7 +285,14 @@ function UserSyncProvider({ children }: { children: ReactNode }) {
     syncedFor.current = user.id;
     setSynced(false);
     upsertMe({ data: { firstName: user.firstName, lastName: user.lastName, email: user.email, phone: user.phone } }, {
-      onSuccess: () => { client.invalidateQueries(); setSynced(true); },
+      // The answer is the up-to-date profile, so use it as is. (This used to
+      // throw every loaded query away and fetch the profile a second time.
+      // No page has loaded anything else yet: they wait for `synced`.)
+      onSuccess: async (me) => {
+        await client.cancelQueries({ queryKey: getGetMeQueryKey() });
+        client.setQueryData(getGetMeQueryKey(), me);
+        setSynced(true);
+      },
       onError: () => setSynced(true),
     });
   }, [isLoaded, isSignedIn, user, upsertMe, client]);
@@ -291,6 +301,10 @@ function UserSyncProvider({ children }: { children: ReactNode }) {
 
 function Spinner() {
   return <div className="min-h-screen flex items-center justify-center"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" /></div>;
+}
+
+function PageSpinner() {
+  return <div className="flex items-center justify-center py-24"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" /></div>;
 }
 
 function ProtectedRoute({ component: Component, adminOnly = false, managerOrAdmin = false, tool }: { component: any; adminOnly?: boolean; managerOrAdmin?: boolean; tool?: ToolKey }) {
@@ -311,7 +325,7 @@ function ProtectedRoute({ component: Component, adminOnly = false, managerOrAdmi
     if (meLoading || toolAccess.loading) return <Spinner />;
     if (!toolAccess.can(tool)) return <Redirect to="/dashboard" />;
   }
-  return <AppLayout><Component /></AppLayout>;
+  return <AppLayout><Suspense fallback={<PageSpinner />}><Component /></Suspense></AppLayout>;
 }
 
 function HomeRedirect() {
@@ -361,7 +375,7 @@ function AppRoutes() {
           <Route path="/admin/facilities"><ProtectedRoute component={AdminFacilities} adminOnly /></Route>
           <Route path="/admin/wiki"><ProtectedRoute component={AdminWiki} adminOnly /></Route>
           <Route path="/admin/tc-wiki"><ProtectedRoute component={() => <AdminWiki wikiKey="tc-wiki" wikiName="TC Wiki" />} adminOnly /></Route>
-          <Route component={NotFound} />
+          <Route><Suspense fallback={<Spinner />}><NotFound /></Suspense></Route>
         </Switch>
       </UserSyncProvider>
       </SiteCopyProvider>
