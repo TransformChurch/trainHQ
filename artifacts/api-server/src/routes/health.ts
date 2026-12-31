@@ -5,7 +5,9 @@ const router: IRouter = Router();
 
 router.get("/healthz", (_req, res) => {
   const data = HealthCheckResponse.parse({ status: "ok" });
-  res.json(data);
+  // Where Cloudflare placed this container (should be Eastern North America,
+  // next to the database -- see wrangler.toml).
+  res.json({ ...data, region: process.env.CLOUDFLARE_REGION ?? null });
 });
 
 export default router;

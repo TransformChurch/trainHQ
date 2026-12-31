@@ -64,6 +64,8 @@ app.use(cors({
   credentials: allowCredentials,
   methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Authorization", "Content-Type"],
+  // Normally answered by the Worker (src/worker.ts preflightResponse).
+  maxAge: 7200,
 }));
 // Incoming Onboarding email from the Worker: the raw message as the body
 // (Cloudflare accepts up to 25 MiB). See routes/onboarding.ts.

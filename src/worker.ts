@@ -10,7 +10,7 @@
 // requests against the real R2 bucket binding.
 //
 // See: https://developers.cloudflare.com/containers/configuration/workers-connections/
-import { Container, ContainerProxy, getContainer } from "@cloudflare/containers";
+import { Container, ContainerProxy } from "@cloudflare/containers";
 import {
   BROADCAST_ACTIVE_KEY,
   BROADCAST_RESUME_PATH,
@@ -21,6 +21,7 @@ import {
   sendTimeKey,
   WEEKLY_PULSE_PATH,
 } from "../artifacts/api-server/src/lib/jobSchedule";
+import { preflightResponse } from "../artifacts/api-server/src/lib/preflight";
 
 // Required by Cloudflare: outbound interception (this Worker's
 // `outboundByHost` handler below, which bridges the container's
@@ -234,6 +235,15 @@ export class TransformChurchContainer extends Container<Env> {
   }
 }
 
+// The one API container. Its Durable Object lives wherever it was first
+// created and never moves, and the original ("primary") was created far from
+// the database. A location hint only counts on first creation, so moving it
+// took a new name (2026-12-30). To move again, change both.
+const API_INSTANCE = "primary-enam";
+function apiContainer(workerEnv: Env) {
+  return workerEnv.API_CONTAINER.get(workerEnv.API_CONTAINER.idFromName(API_INSTANCE), { locationHint: "enam" });
+}
+
 // The Weekly Pulse send times the API published to R2 (see
 // routes/weeklyPulse.ts publishPulseSchedule). Missing or unreadable file ->
 // the original Monday 7:00 AM behavior.
@@ -265,7 +275,7 @@ async function callContainer(workerEnv: Env, path: string, secret: string, label
     method: "POST",
     headers: { "x-internal-secret": secret, ...extraHeaders },
   });
-  const response = await getContainer(workerEnv.API_CONTAINER, "primary").fetch(request);
+  const response = await apiContainer(workerEnv).fetch(request);
   if (!response.ok) {
     const body = await response.text().catch(() => "");
     console.error(`${label} failed: ${response.status} ${body.slice(0, 500)}`);
@@ -289,7 +299,7 @@ interface PendingInbound { rawKey: string; to: string; from: string; attempts: n
 // Returns the API's HTTP status, or 0 when it couldn't be reached.
 async function postInbound(workerEnv: Env, raw: ArrayBuffer, pending: Omit<PendingInbound, "attempts">): Promise<number> {
   try {
-    const response = await getContainer(workerEnv.API_CONTAINER, "primary").fetch(new Request(`https://internal${ONBOARDING_INBOUND_PATH}`, {
+    const response = await apiContainer(workerEnv).fetch(new Request(`https://internal${ONBOARDING_INBOUND_PATH}`, {
       method: "POST",
       headers: {
         "content-type": "message/rfc822",
@@ -387,7 +397,7 @@ export default {
     // choice, not a correctness requirement. Bump max_instances in
     // wrangler.toml and route with getRandom() instead if traffic grows
     // enough to want more than one container running concurrently.
-    return getContainer(workerEnv.API_CONTAINER, "primary").fetch(request);
+    return preflightResponse(request, workerEnv) ?? apiContainer(workerEnv).fetch(request);
   },
 
   // Fires every 15 minutes (SCHEDULER_CRON). See lib/jobSchedule.ts for

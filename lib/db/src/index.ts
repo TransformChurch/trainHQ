@@ -44,6 +44,12 @@ function createPool(): pg.Pool {
     // not computing. Failing fast here turns pool contention into a quick,
     // clear, catchable error instead of a multi-minute hang.
     connectionTimeoutMillis: 10_000,
+    // Keep two connections open between requests. By default every connection
+    // closes after 10 idle seconds, so after any pause the next click paid
+    // for a full reconnect (~1 second measured on 2026-12-30). Extra
+    // connections still close after 10 idle seconds.
+    min: 2,
+    keepAlive: true,
   });
 
   // node-postgres emits "error" on the Pool itself whenever an *idle* client
