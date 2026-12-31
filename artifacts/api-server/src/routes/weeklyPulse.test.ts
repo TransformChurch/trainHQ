@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildLatestReportCsv, computeWeekRange, groupTypeOf, groupsByType, isStandardWeek, metricsFromResults } from "./weeklyPulse";
+import { buildLatestReportCsv, computeWeekRange, fetchCheckInsWeeklyCount, groupTypeOf, groupsByType, isStandardWeek, metricsFromResults } from "./weeklyPulse";
 
 test("the Monday cron window counts toward the tracker; a mid-week test does not", () => {
   // Cron fires Monday 11:00 UTC.
@@ -95,4 +95,33 @@ test("groupTypeOf reads the included group type", () => {
   };
   assert.deepEqual(groupTypeOf(page as never), sports);
   assert.equal(groupTypeOf({ data: { id: "g2", type: "Group", attributes: {}, relationships: { group_type: { data: null } } } } as never), null);
+});
+
+test("the weekly count asks Planning Center only for that week's sessions", async () => {
+  const urls: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    urls.push(url);
+    const checkIn = (id: string, person: string) => ({ id, relationships: { person: { data: { id: person } } } });
+    const body = url.includes("/event_periods?")
+      ? {
+        data: [
+          { id: "next", attributes: { starts_at: "2026-10-05T15:00:00Z" } },
+          { id: "b", attributes: { starts_at: "2026-10-04T17:00:00Z" } },
+          { id: "a", attributes: { starts_at: "2026-10-04T15:00:00Z" } },
+          { id: "old", attributes: { starts_at: "2026-09-27T15:00:00Z" } },
+        ],
+        links: { next: "https://api.planningcenteronline.com/check-ins/v2/older" },
+      }
+      : url.includes("/event_periods/a/") ? { data: [checkIn("1", "x"), checkIn("2", "y")] } : { data: [checkIn("3", "y"), checkIn("4", "z")] };
+    return new Response(JSON.stringify(body), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const result = await fetchCheckInsWeeklyCount("9", "token", "2026-09-28T00:00:00.000Z", "2026-10-05T00:00:00.000Z");
+    assert.deepEqual(result, { count: 3, periods: 2 });
+    assert.equal(urls.length, 3);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

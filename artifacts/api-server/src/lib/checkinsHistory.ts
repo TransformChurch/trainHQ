@@ -6,7 +6,7 @@
 //
 // Kept free of route imports so both routes can use it without a cycle.
 import { checkinsWeeklyHistoryTable, db, settingsTable } from "@workspace/db";
-import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lt, lte } from "drizzle-orm";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -212,6 +212,18 @@ export async function saveHistoryRows(
       set: update,
     });
   }
+}
+
+// True when the tracker already has rows for this event in [from, to) and all
+// of them have first-timer counts (which only a report prepare fills in).
+export async function hasFirstTimerHistory(eventId: string, from: string, to: string): Promise<boolean> {
+  const rows = await db.select({ firstTimers: checkinsWeeklyHistoryTable.firstTimers }).from(checkinsWeeklyHistoryTable)
+    .where(and(
+      eq(checkinsWeeklyHistoryTable.eventId, eventId),
+      gte(checkinsWeeklyHistoryTable.weekStart, from),
+      lt(checkinsWeeklyHistoryTable.weekStart, to),
+    ));
+  return rows.length > 0 && rows.every((row) => row.firstTimers !== null);
 }
 
 // The weeks the report trend chart shows: `weeks` Monday-start weeks ending

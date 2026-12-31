@@ -18,10 +18,12 @@ import { lookupReportPeople, stripContactAttributes, syncedFields } from "../lib
 import { getValidPlanningCenterAccessToken } from "../lib/planningCenter";
 import { ObjectStorageService } from "../lib/objectStorage";
 import { sendEmail } from "../lib/email";
+import { loadEventCheckIns } from "../lib/checkInWindow";
 import {
   addDays,
   buildWeeklyHistory,
   genderByPersonFromIncluded,
+  hasFirstTimerHistory,
   loadTrendRowsForEvents,
   readWeekOverrides,
   saveHistoryRows,
@@ -744,33 +746,61 @@ export function parseEventIds(body: unknown): string[] {
 
 // One event's periods, attendee check-ins (with people) and first-time
 // check-ins, straight from Planning Center.
-async function loadEventData(eventId: string, accessToken: string): Promise<EventData> {
-  const eventPage = await planningCenterRequest(`${CHECK_INS_BASE}/events/${encodeURIComponent(eventId)}`, accessToken);
+//
+// `sinceFor` (optional) is given the event's sessions and returns the first
+// date the caller needs, or null for everything; older check-ins are then
+// skipped when that saves requests (lib/checkInWindow.ts). `loadedSince` says
+// what the result covers (null = the full history).
+async function loadEventData(
+  eventId: string,
+  accessToken: string,
+  sinceFor?: (periods: JsonApiResource[]) => Promise<string | null>,
+): Promise<EventData & { loadedSince: string | null }> {
+  const eventUrl = `${CHECK_INS_BASE}/events/${encodeURIComponent(eventId)}`;
+  const [eventPage, periodCollection] = await Promise.all([
+    planningCenterRequest(eventUrl, accessToken),
+    fetchCollection(`${eventUrl}/event_periods?order=-starts_at&per_page=100`, accessToken),
+  ]);
   const eventName = firstValue(eventPage.data?.attributes ?? {}, "name") || `Event ${eventId}`;
   const archived = !!text(eventPage.data?.attributes?.archived_at);
-  const [periodCollection, collection, firstTimeCollection] = await Promise.all([
-    fetchCollection(
-      `${CHECK_INS_BASE}/events/${encodeURIComponent(eventId)}/event_periods?order=-starts_at&per_page=100`,
-      accessToken,
-    ),
-    fetchCollection(
-      `${CHECK_INS_BASE}/events/${encodeURIComponent(eventId)}/check_ins?filter=attendee&include=person&per_page=100`,
-      accessToken,
-    ),
-    fetchCollection(
-      `${CHECK_INS_BASE}/events/${encodeURIComponent(eventId)}/check_ins?filter=first_time&per_page=100`,
-      accessToken,
-    ),
-  ]);
+  const since = sinceFor ? await sinceFor(periodCollection.data) : null;
+  // A day of slack: people can check in before a session starts.
+  const latest = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  const wanted = since
+    ? periodCollection.data.filter((period) => {
+      const startsAt = text(period.attributes?.starts_at);
+      return startsAt.slice(0, 10) >= since && startsAt <= latest;
+    }).map((period) => period.id)
+    : null;
+  const { checkIns, included, firstTime, windowed } = await loadEventCheckIns(eventUrl, periodCollection.data.length, wanted, {
+    page: (url) => planningCenterRequest(url, accessToken),
+    all: (url) => fetchCollection(url, accessToken),
+  });
   return {
     eventId,
     eventName,
     archived,
     periods: periodCollection.data,
-    checkIns: collection.data,
-    included: collection.included,
-    firstTime: firstTimeCollection.data,
+    checkIns,
+    included,
+    firstTime,
+    loadedSince: windowed ? since : null,
   };
+}
+
+// The first date (a Monday) a one-event report needs: its own first session or
+// the 26 weeks the longest trend chart shows, whichever is earlier -- or the
+// full tracker year while this event still has weeks saved without
+// first-timer counts, so those get filled in once.
+const TREND_REFRESH_WEEKS = 26;
+async function reportSince(eventId: string, endDate: string, firstSessionDate: string | undefined): Promise<string> {
+  const lastWeek = weekStartFor(`${endDate}T12:00:00Z`);
+  const trendStart = addDays(lastWeek, -7 * TREND_REFRESH_WEEKS);
+  const firstWeek = firstSessionDate ? weekStartFor(`${firstSessionDate}T12:00:00Z`) : trendStart;
+  const needed = firstWeek < trendStart ? firstWeek : trendStart;
+  const yearStart = addDays(lastWeek, -7 * 52);
+  if (needed <= yearStart) return needed;
+  return await hasFirstTimerHistory(eventId, yearStart, needed) ? needed : yearStart;
 }
 
 // Only the sessions of `weekStart` for a week-copy's source event: its
@@ -1499,9 +1529,19 @@ async function prepareCheckInsRun(
     ? await fetchReportFieldDefinitions(accessToken)
     : [];
   const customLabels = new Map(customFieldDefinitions.map((field) => [field.key, field.label]));
-  const loadedEvents: EventData[] = [];
-  for (const id of eventIdList) loadedEvents.push(await loadEventData(id, accessToken));
   const sessionOptions = { endDate, cleanupMode: useRange ? "all_dates" as const : cleanupMode, startDate: requestedStartDate, sessionCount };
+  const allWeekCopies = await readWeekOverrides();
+  // A report on one plain event only needs its own sessions and the weeks the
+  // trend chart shows. Joined events and copied weeks still load everything:
+  // telling a true first-timer from someone who came to the other event takes
+  // the full history (see reportFirstTimers).
+  const soloEvent = eventIdList.length === 1 && !allWeekCopies.some((copy) => copy.eventId === eventIdList[0]);
+  const loadedEvents: Awaited<ReturnType<typeof loadEventData>>[] = [];
+  for (const id of eventIdList) {
+    loadedEvents.push(await loadEventData(id, accessToken, soloEvent
+      ? (periods) => reportSince(id, endDate, pickSessions(periods, sessionOptions)[0]?.date)
+      : undefined));
+  }
 
   // Week copies ("use event Y's check-ins for the week of W"): swap in the
   // source event's check-ins for any copied week that could be in this
@@ -1513,12 +1553,12 @@ async function prepareCheckInsRun(
       ? addDays(weekStartFor(`${rawSessions[0].date}T12:00:00Z`), -7)
       : "0000-00-00";
   const copyWindowEnd = weekStartFor(`${endDate}T12:00:00Z`);
-  const weekCopies = (await readWeekOverrides())
+  const weekCopies = allWeekCopies
     .filter((copy) => copy.weekStart >= copyWindowStart && copy.weekStart <= copyWindowEnd);
   const sourceWeekCache = new Map<string, EventData>();
   const preparedEvents: EventData[] = [];
   for (const event of loadedEvents) {
-    let data = event;
+    let data: EventData = event;
     for (const copy of weekCopies.filter((item) => item.eventId === event.eventId)) {
       const cacheKey = `${copy.sourceEventId}:${copy.weekStart}`;
       let source = sourceWeekCache.get(cacheKey);
@@ -1592,9 +1632,8 @@ async function prepareCheckInsRun(
   }
 
   // Keep the attendance tracker (checkins_weekly_history) current for this
-  // event: the check-ins fetched above already cover its full history, so
-  // the last year of weeks is recomputed and saved here at no extra
-  // Planning Center cost. The report's trend chart reads these rows back
+  // event: the weeks of the last year that the check-ins fetched above cover
+  // are recomputed and saved here at no extra Planning Center cost. The report's trend chart reads these rows back
   // at generate time. Best-effort -- a tracker problem never blocks the
   // report itself.
   try {
@@ -1609,7 +1648,7 @@ async function prepareCheckInsRun(
         event.checkIns,
         periodStartById,
         genderByPersonFromIncluded(event.included),
-        sinceWeek,
+        event.loadedSince && event.loadedSince > sinceWeek ? event.loadedSince : sinceWeek,
         new Date(),
         event.firstTime,
       );

@@ -41,8 +41,8 @@ import {
   text,
   firstValue,
   firstReportValue,
-  dateOnly,
 } from "./reports";
+import { attendeesForPeriods } from "../lib/checkInWindow";
 
 const router: IRouter = Router();
 
@@ -110,27 +110,43 @@ export function computeWeekRange(reference: Date = new Date()): { start: string;
   return { start: start.toISOString(), end: end.toISOString() };
 }
 
-async function fetchCheckInsWeeklyCount(
+// Items starting in [from, to), from a list sorted newest first. Stops at the
+// first page that reaches back past `from`.
+async function newestInWindow(firstUrl: string, accessToken: string, from: string, to: string): Promise<JsonApiResource[]> {
+  const found: JsonApiResource[] = [];
+  const visited = new Set<string>();
+  let url: string | null = firstUrl;
+  while (url && !visited.has(url)) {
+    visited.add(url);
+    const page = await planningCenterRequest(url, accessToken);
+    const rows: JsonApiResource[] = Array.isArray(page.data) ? page.data : [];
+    let reachedOlder = false;
+    for (const row of rows) {
+      const startsAt = text(row.attributes?.starts_at);
+      if (!startsAt) continue;
+      if (startsAt < from) reachedOlder = true;
+      else if (startsAt < to) found.push(row);
+    }
+    if (reachedOlder) break;
+    url = typeof page.links?.next === "string" && page.links.next ? page.links.next : null;
+  }
+  return found;
+}
+
+export async function fetchCheckInsWeeklyCount(
   eventId: string,
   accessToken: string,
   weekStart: string,
   weekEnd: string,
 ): Promise<{ count: number; periods: number }> {
-  const periodCollection = await fetchCollection(
-    `${CHECK_INS_BASE}/events/${encodeURIComponent(eventId)}/event_periods?order=-starts_at&per_page=100`,
-    accessToken,
-  );
-  const periodsInWeek = periodCollection.data.filter((period) => {
-    const startsAt = text(period.attributes?.starts_at);
-    return startsAt >= weekStart && startsAt < weekEnd;
-  });
+  const eventUrl = `${CHECK_INS_BASE}/events/${encodeURIComponent(eventId)}`;
+  const periodsInWeek = await newestInWindow(`${eventUrl}/event_periods?order=-starts_at&per_page=100`, accessToken, weekStart, weekEnd);
   if (!periodsInWeek.length) return { count: 0, periods: 0 };
-  const periodIds = new Set(periodsInWeek.map((period) => period.id));
-  const checkInsCollection = await fetchCollection(
-    `${CHECK_INS_BASE}/events/${encodeURIComponent(eventId)}/check_ins?filter=attendee&per_page=100`,
-    accessToken,
-  );
-  const inRange = checkInsCollection.data.filter((checkIn) => periodIds.has(relationshipId(checkIn, "event_period")));
+  // Only this week's sessions, not the event's whole check-in history.
+  const inRange = await attendeesForPeriods(eventUrl, periodsInWeek.map((period) => period.id), {
+    page: (url) => planningCenterRequest(url, accessToken),
+    all: (url) => fetchCollection(url, accessToken),
+  });
   const uniquePeople = new Set(inRange.map((checkIn) => relationshipId(checkIn, "person")).filter(Boolean));
   return { count: uniquePeople.size || inRange.length, periods: periodsInWeek.length };
 }
@@ -147,14 +163,10 @@ async function fetchGroupWeeklyCount(
   weekEnd: string,
 ): Promise<{ count: number; eventsFound: number; warning?: string }> {
   try {
-    const eventsCollection = await fetchCollection(
-      `${GROUPS_BASE}/groups/${encodeURIComponent(groupId)}/events?per_page=100`,
-      accessToken,
+    const eventsInWeek = await newestInWindow(
+      `${GROUPS_BASE}/groups/${encodeURIComponent(groupId)}/events?order=-starts_at&per_page=100`,
+      accessToken, weekStart, weekEnd,
     );
-    const eventsInWeek = eventsCollection.data.filter((event) => {
-      const startsAt = text(event.attributes?.starts_at) || dateOnly(event.attributes?.starts_at);
-      return startsAt && startsAt >= weekStart && startsAt < weekEnd;
-    });
     if (!eventsInWeek.length) return { count: 0, eventsFound: 0 };
     // 2026-10-06: this used to add up every attendance record, but Planning
     // Center returns one record per roster member with an `attended` flag,
